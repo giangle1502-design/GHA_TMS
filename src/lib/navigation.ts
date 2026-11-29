@@ -48,6 +48,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/chi-phi", label: "Ứng tiền và chi phí", icon: "Receipt", anyOf: ["expenses.view", "advances.view", "settlements.view"] },
       { href: "/de-nghi", label: "Đề nghị chi, mua sắm", icon: "ClipboardList", anyOf: ["purchase_requests.view", "purchase_requests.create", "purchase_requests.pay"] },
       { href: "/cong-no", label: "Công nợ", icon: "Wallet", anyOf: ["receivables.view", "payments.view"] },
+      { href: "/bao-cao/nhap-thu-chi", label: "Nhập doanh thu và chi phí", icon: "Calculator", anyOf: ["carriers.view"] },
       { href: "/thue-ngoai", label: "Xe thuê ngoài 3PL", icon: "Handshake", anyOf: ["reports.view", "receivables.view"] },
       { href: "/thue-ngoai/boc-xep", label: "Bốc xếp 3PL", icon: "PackageOpen", anyOf: ["carriers.view"] },
       { href: "/thue-ngoai/bang-ke", label: "Bảng kê 3PL", icon: "ScrollText", anyOf: ["carriers.view"] },

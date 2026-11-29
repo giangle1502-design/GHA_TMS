@@ -1,0 +1,235 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { createClient } from "@/lib/supabase/server";
+import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
+import type { RcChange, RcChangeResult, RcField } from "@/lib/finance/revenue-cost-types";
+
+const MAX = 100_000_000_000;
+const changeSchema = z.object({
+  shipmentId: z.uuid(),
+  code: z.string().max(200),
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|fee:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  value: z.number().min(0, "Số tiền không được âm").max(MAX).nullable(),
+});
+const batchSchema = z.array(changeSchema).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
+
+type Sb = Awaited<ReturnType<typeof createClient>>;
+type Ch = z.infer<typeof changeSchema> & { field: RcField };
+const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+
+/**
+ * Ghi các ô của màn hình "Nhập doanh thu và chi phí" (gõ trên bảng hoặc nhập lại từ file Excel đã sửa).
+ * Mỗi chuyến: đơn giá / % dầu → chuyến; phí thu khách → set_shipment_fees; cước, chi hộ, chi phí khác 3PL → set_shipment_carrier_costs
+ * (giữ nguyên các dòng khác, bốc xếp, nhà xe, số HĐ). Lỗi ở chuyến nào chỉ bỏ chuyến đó, các chuyến khác vẫn ghi.
+ */
+export async function saveRevenueCost(input: RcChange[]): Promise<ActionResult<{ results: RcChangeResult[]; saved: number }>> {
+  return runAction(async () => {
+    const me = await requirePermission("shipments.update", "dispatch.update", "receivables.create");
+    const p = batchSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const changes = p.data as Ch[];
+    if (changes.some((c) => c.field.startsWith("c3")) && !me.permissions.has("carriers.view")) throw new ActionError("Bạn không có quyền nhập chi phí 3PL.");
+    if (changes.some((c) => c.field === "fuel" && c.value !== null && c.value > 100)) throw new ActionError("% dầu phải từ 0 đến 100.");
+    if (changes.some((c) => c.field === "c3fuel" && c.value !== null && c.value > 100)) throw new ActionError("% dầu 3PL phải từ 0 đến 100.");
+    const supabase = await createClient();
+
+    const by = new Map<string, Ch[]>();
+    for (const c of changes) by.set(c.shipmentId, [...(by.get(c.shipmentId) ?? []).filter((x) => x.field !== c.field), c]);
+    const results: RcChangeResult[] = [];
+    const jobs = [...by.entries()];
+    // Ghi 6 chuyến cùng lúc
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(6, jobs.length) }, async () => {
+        while (next < jobs.length) {
+          const [id, list] = jobs[next++];
+          results.push(...(await saveShipment(supabase, id, list)));
+        }
+      }),
+    );
+    revalidatePath("/bao-cao/nhap-thu-chi");
+    revalidatePath("/chuyen-xe");
+    revalidatePath("/thue-ngoai");
+    const saved = results.filter((r) => r.ok).length;
+    return { results, saved };
+  });
+}
+
+async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcChangeResult[]> {
+  const out: RcChangeResult[] = [];
+  const step = async (part: Ch[], fn: () => Promise<void>) => {
+    if (!part.length) return;
+    try {
+      await fn();
+      out.push(...part.map((c) => ({ ...c, ok: true })));
+    } catch (e) {
+      const error = toUserMessage(e);
+      out.push(...part.map((c) => ({ ...c, ok: false, error })));
+    }
+  };
+  const price = list.filter((c) => c.field === "price" || c.field === "fuel");
+  const fees = list.filter((c) => c.field.startsWith("fee:"));
+  const carrier = list.filter((c) => c.field.startsWith("c3"));
+  await step(price, () => savePrice(supabase, id, price));
+  await step(fees, () => saveFees(supabase, id, fees));
+  await step(carrier, () => saveCarrier(supabase, id, carrier));
+  return out;
+}
+
+/** Đơn giá, % dầu thu khách; tiền dầu do CSDL tự tính (Cước = Đơn giá × (1 + % dầu)) */
+async function savePrice(supabase: Sb, id: string, list: Ch[]) {
+  const { data: cur, error } = await supabase.from("shipments").select("status, receivable_id, fuel_support_base").eq("id", id).maybeSingle();
+  if (error) throw error;
+  if (!cur) throw new ActionError("Không tìm thấy chuyến.");
+  if (cur.status === "cancelled") throw new ActionError("Chuyến đã hủy.");
+  if (cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá.");
+  const patch: Record<string, unknown> = {};
+  for (const c of list) {
+    if (c.field === "price") patch.unit_price = c.value ?? 0;
+    else {
+      patch.fuel_support_rate = c.value;
+      if (c.value === null) Object.assign(patch, { fuel_support_base: null, fuel_support_amount: 0 });
+      else if (!cur.fuel_support_base) patch.fuel_support_base = "freight_revenue";
+    }
+  }
+  const { data, error: upErr } = await supabase.from("shipments").update(patch).eq("id", id).select("id");
+  if (upErr) throw upErr;
+  if (!data?.length) throw new ActionError("Không sửa được chuyến (không có quyền hoặc chuyến đã khóa).");
+}
+
+/** Phí thu khách theo loại: sửa / thêm / bỏ một dòng, giữ nguyên các dòng phí khác */
+async function saveFees(supabase: Sb, id: string, list: Ch[]) {
+  const { data, error } = await supabase
+    .from("shipment_fees")
+    .select("line_no, fee_type_id, amount, note, declaration_type_id, ref_no, quantity, unit_price")
+    .eq("shipment_id", id)
+    .order("line_no");
+  if (error) throw error;
+  let lines = (data ?? []).map((l) => ({
+    fee_type_id: s(l.fee_type_id),
+    amount: s(l.amount),
+    note: s(l.note),
+    declaration_type_id: s(l.declaration_type_id),
+    ref_no: s(l.ref_no),
+    quantity: s(l.quantity),
+    unit_price: s(l.unit_price),
+  }));
+  for (const c of list) {
+    const type = c.field.slice(4);
+    const mine = lines.filter((l) => l.fee_type_id === type);
+    if (mine.length > 1) throw new ActionError("Có nhiều dòng cùng loại phí: sửa ở khung Nhập cước.");
+    if (c.value === null || c.value === 0) lines = lines.filter((l) => l.fee_type_id !== type);
+    else if (mine.length) Object.assign(mine[0], { amount: String(c.value), quantity: "", unit_price: "" });
+    else lines.push({ fee_type_id: type, amount: String(c.value), note: "", declaration_type_id: "", ref_no: "", quantity: "", unit_price: "" });
+  }
+  const { error: e2 } = await supabase.rpc("set_shipment_fees", { p_shipment_id: id, p_fees: lines });
+  if (e2) throw e2;
+}
+
+type CarLine = {
+  cost_kind: "freight" | "pass_through" | "other";
+  fee_type_id: string | null;
+  supplier_id: string | null;
+  description: string | null;
+  quantity: number | null;
+  unit_price: number | null;
+  fuel_pct: number | null;
+  amount: number | null;
+  ref_no: string | null;
+  note: string | null;
+  fee_type: { is_loading: boolean | null } | null;
+};
+
+/** Cước (đơn giá, % dầu), chi hộ, chi phí khác trả 3PL: sửa đúng một dòng, giữ các dòng khác (bốc xếp, đơn vị khác), nhà xe, số HĐ */
+async function saveCarrier(supabase: Sb, id: string, list: Ch[]) {
+  const [linesRes, shipRes, payRes] = await Promise.all([
+    supabase
+      .from("shipment_carrier_costs")
+      .select("cost_kind, fee_type_id, supplier_id, description, quantity, unit_price, fuel_pct, amount, ref_no, note, fee_type:fee_types(is_loading)")
+      .eq("shipment_id", id)
+      .order("line_no"),
+    supabase.from("shipment_list").select("carrier_supplier_id").eq("id", id).maybeSingle(),
+    supabase.from("payables").select("invoice_no, due_date").eq("shipment_id", id).eq("kind", "carrier").neq("status", "cancelled").maybeSingle(),
+  ]);
+  if (linesRes.error) throw linesRes.error;
+  if (shipRes.error) throw shipRes.error;
+  const supplierId = (shipRes.data?.carrier_supplier_id as string | null) ?? null;
+  const lines = (linesRes.data ?? []) as unknown as (CarLine & { amount: number | null })[];
+  const plain = (kind: CarLine["cost_kind"]) => lines.filter((l) => l.cost_kind === kind && !l.fee_type?.is_loading);
+  const blank = (kind: CarLine["cost_kind"]): CarLine => ({
+    cost_kind: kind,
+    fee_type_id: null,
+    supplier_id: null,
+    description: null,
+    quantity: null,
+    unit_price: null,
+    fuel_pct: null,
+    amount: null,
+    ref_no: null,
+    note: null,
+    fee_type: null,
+  });
+  const drop = (l: CarLine) => lines.splice(lines.indexOf(l as (typeof lines)[number]), 1);
+
+  const pr = list.find((c) => c.field === "c3price");
+  const fu = list.find((c) => c.field === "c3fuel");
+  if (pr || fu) {
+    const fl = plain("freight");
+    if (fl.length > 1) throw new ActionError("Chuyến có nhiều dòng cước 3PL: sửa ở khung Chi phí 3PL.");
+    let line = fl[0];
+    if (pr && !pr.value) {
+      if (line) drop(line);
+    } else {
+      if (!line) {
+        if (!pr) throw new ActionError("Nhập Đơn giá 3PL trước khi nhập % dầu 3PL.");
+        line = blank("freight");
+        lines.unshift(line as (typeof lines)[number]);
+        // % dầu mặc định theo nhà xe (như khung Chi phí 3PL)
+        if (!fu && supplierId) {
+          const { data: sup } = await supabase.from("suppliers").select("fuel_support_pct").eq("id", supplierId).maybeSingle();
+          line.fuel_pct = sup?.fuel_support_pct != null ? Number(sup.fuel_support_pct) : null;
+        }
+      }
+      const unit = pr ? pr.value : line.unit_price;
+      if (unit === null || unit === undefined) throw new ActionError("Cước 3PL đang nhập theo số tiền: nhập Đơn giá 3PL để tính lại theo % dầu.");
+      line.unit_price = unit;
+      line.quantity = line.quantity ?? 1;
+      if (fu) line.fuel_pct = fu.value;
+      line.amount = null; // CSDL tính: SL × đơn giá × (1 + % dầu)
+    }
+  }
+  for (const [field, kind] of [
+    ["c3pass", "pass_through"],
+    ["c3other", "other"],
+  ] as const) {
+    const c = list.find((x) => x.field === field);
+    if (!c) continue;
+    const ls = plain(kind);
+    if (ls.length > 1) throw new ActionError(`Chuyến có nhiều dòng ${kind === "other" ? "chi phí khác" : "chi hộ"} 3PL: sửa ở khung Chi phí 3PL.`);
+    if (!c.value) {
+      if (ls[0]) drop(ls[0]);
+    } else if (ls[0]) Object.assign(ls[0], { amount: c.value, quantity: null, unit_price: null });
+    else lines.push({ ...blank(kind), amount: c.value } as (typeof lines)[number]);
+  }
+
+  const { error } = await supabase.rpc("set_shipment_carrier_costs", {
+    p_shipment_id: id,
+    p_supplier_id: supplierId,
+    p_lines: lines.map((l) => ({
+      kind: l.cost_kind,
+      fee_type_id: l.fee_type_id,
+      supplier_id: l.supplier_id,
+      description: l.description,
+      quantity: l.quantity,
+      unit_price: l.unit_price,
+      fuel_pct: l.cost_kind === "freight" ? l.fuel_pct : null,
+      amount: l.amount,
+      ref_no: l.ref_no,
+      note: l.note,
+    })),
+    p_invoice_no: (payRes.data?.invoice_no as string | null) ?? null,
+    p_due_date: (payRes.data?.due_date as string | null) ?? null,
+  });
+  if (error) throw error;
+}

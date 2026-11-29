@@ -1,0 +1,169 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ShipmentListRow } from "@/lib/shipments";
+import { groupHead, mergeLoadGroups, rowMembers, tripPriced } from "@/lib/load-group";
+import type { RcFeeCol, RcFeeRole, RcRow } from "@/lib/finance/revenue-cost-types";
+
+type FeeLine = { shipment_id: string; fee_type_id: string | null; amount: number | string; fee_kind: string | null; ref_no: string | null };
+type CarrierLine = {
+  shipment_id: string;
+  cost_kind: "freight" | "pass_through" | "other";
+  amount: number | string;
+  unit_price: number | string | null;
+  fuel_pct: number | string | null;
+  fee_type: { is_loading: boolean | null } | null;
+};
+type ExpLine = { shipment_id: string; amount: number | string; status: string };
+
+const chunks = <T,>(a: T[], n = 200) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+const num = (v: unknown) => Number(v) || 0;
+const MULTI = "Nhiều dòng cùng loại (hoặc nằm ở chuyến ghép khác): sửa ở khung Nhập cước";
+
+/** Đọc theo từng phần 200 chuyến (giới hạn độ dài URL), các phần chạy song song */
+async function collect<T>(ids: string[], q: (part: string[]) => PromiseLike<{ data: unknown; error: unknown }>, optional = false): Promise<T[]> {
+  const res = await Promise.all(chunks(ids).map((part) => q(part)));
+  const out: T[] = [];
+  for (const { data, error } of res) {
+    if (error) {
+      if (optional) return [];
+      throw error;
+    }
+    out.push(...((data ?? []) as T[]));
+  }
+  return out;
+}
+
+/**
+ * Dữ liệu bảng "Nhập doanh thu và chi phí" (làm theo Khánh Hà TMS, Báo cáo → Nhập doanh thu và chi phí):
+ * mỗi mã chuyến một dòng (đơn ghép chung xe gộp 1 dòng, cước tính theo mã chuyến), kèm từng khoản thu khách / chi ra.
+ * Doanh thu = Tổng cước (Đơn giá × SL × (1 + % dầu) + phụ phí + phí nhóm vận chuyển) + phí khác; chi hộ không tính lời/lỗ.
+ * Chi phí = chi phí chuyến đã duyệt + cước, chi phí khác, bốc xếp trả 3PL (trừ phần bốc xếp đã thu chi hộ của khách).
+ */
+export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentListRow[], opts: { canView3pl: boolean }) {
+  const ids = list.map((r) => r.id);
+  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines] = await Promise.all([
+    supabase.from("fee_types").select("id, name, fee_group_id, sort_order, is_loading").eq("is_active", true).order("sort_order").order("name"),
+    supabase.from("fee_groups").select("id, report_role, sort_order"),
+    collect<FeeLine>(ids, (p) => supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount, fee_kind, ref_no").in("shipment_id", p)),
+    opts.canView3pl
+      ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, amount, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
+      : Promise.resolve([] as CarrierLine[]),
+    collect<ExpLine>(ids, (p) => supabase.from("shipment_expenses").select("shipment_id, amount, status").in("shipment_id", p).in("status", ["pending", "approved"]), true),
+    collect<{ id: string }>(ids, (p) => supabase.from("shipments").select("id").in("id", p).not("receivable_id", "is", null)),
+  ]);
+  const billedIds = new Set(billedLines.map((b) => b.id));
+  if (typesRes.error) throw typesRes.error;
+  const groups = new Map(((groupsRes.data ?? []) as { id: string; report_role: RcFeeRole; sort_order: number | null }[]).map((g) => [g.id, g]));
+  const types = (typesRes.data ?? []) as { id: string; name: string; fee_group_id: string | null; sort_order: number | null; is_loading: boolean | null }[];
+  const loadingType = new Set(types.filter((t) => t.is_loading).map((t) => t.id));
+
+  // Phí thu khách theo chuyến + loại
+  const feeBy = new Map<string, FeeLine[]>();
+  for (const l of feeLines) {
+    const k = `${l.shipment_id}|${l.fee_type_id ?? ""}`;
+    feeBy.set(k, [...(feeBy.get(k) ?? []), l]);
+  }
+  const used = new Set(feeLines.map((l) => l.fee_type_id).filter(Boolean) as string[]);
+  // Bốc xếp khách trả lại dạng chi hộ: trừ vào chi bốc xếp 3PL (như lời/lỗ chuyến của hệ thống)
+  const loadingRecovered = new Map<string, number>();
+  for (const l of feeLines)
+    if (l.fee_type_id && loadingType.has(l.fee_type_id) && l.fee_kind === "pass_through") loadingRecovered.set(l.shipment_id, (loadingRecovered.get(l.shipment_id) ?? 0) + num(l.amount));
+  const carBy = new Map<string, CarrierLine[]>();
+  for (const l of carrierLines) carBy.set(l.shipment_id, [...(carBy.get(l.shipment_id) ?? []), l]);
+  const exp = new Map<string, { approved: number; pending: number }>();
+  for (const l of expLines) {
+    const e = exp.get(l.shipment_id) ?? { approved: 0, pending: 0 };
+    if (l.status === "approved") e.approved += num(l.amount);
+    else e.pending += num(l.amount);
+    exp.set(l.shipment_id, e);
+  }
+
+  const role = (t: { fee_group_id: string | null }): RcFeeRole => groups.get(t.fee_group_id ?? "")?.report_role ?? "other";
+  const gsort = (t: { fee_group_id: string | null }) => groups.get(t.fee_group_id ?? "")?.sort_order ?? 9999;
+  const feeCols: RcFeeCol[] = [...types]
+    .sort((a, b) => gsort(a) - gsort(b) || (a.sort_order ?? 0) - (b.sort_order ?? 0))
+    .map((t) => ({ id: t.id, name: t.name, role: role(t), used: used.has(t.id) }));
+
+  const rows: RcRow[] = mergeLoadGroups(list).map((g) => {
+    const members = rowMembers(g);
+    const head = groupHead(g);
+    const billed = members.some((m) => billedIds.has(m.id));
+    const cancelled = head.status === "cancelled";
+
+    const fees: RcRow["fees"] = {};
+    for (const t of feeCols) {
+      const lines = members.flatMap((m) => feeBy.get(`${m.id}|${t.id}`) ?? []);
+      if (!lines.length) continue;
+      const other = lines.some((l) => l.shipment_id !== head.id);
+      fees[t.id] = {
+        amount: lines.reduce((a, l) => a + num(l.amount), 0),
+        ref: [...new Set(lines.map((l) => l.ref_no).filter(Boolean))].join(", "),
+        lock: lines.length > 1 || other ? MULTI : undefined,
+      };
+    }
+
+    const car = members.flatMap((m) => carBy.get(m.id) ?? []);
+    const isLoading = (l: CarrierLine) => Boolean(l.fee_type?.is_loading);
+    const freight = car.filter((l) => l.cost_kind === "freight" && !isLoading(l));
+    const pass = car.filter((l) => l.cost_kind === "pass_through" && !isLoading(l));
+    const other = car.filter((l) => l.cost_kind === "other" && !isLoading(l));
+    const loading = car.filter(isLoading);
+    const lockOf = (ls: CarrierLine[]) => (ls.length > 1 || ls.some((l) => l.shipment_id !== head.id) ? MULTI : undefined);
+    const sum = (ls: CarrierLine[]) => ls.reduce((a, l) => a + num(l.amount), 0);
+    const f1 = freight.length === 1 ? freight[0] : null;
+    const c3 = {
+      price: f1?.unit_price != null ? num(f1.unit_price) : null,
+      fuel: f1?.fuel_pct != null ? num(f1.fuel_pct) : null,
+      freight: sum(freight),
+      pass: sum(pass),
+      other: sum(other),
+      loading: sum(loading),
+      lock: { freight: lockOf(freight), pass: lockOf(pass), other: lockOf(other) },
+    };
+    const recovered = members.reduce((a, m) => a + (loadingRecovered.get(m.id) ?? 0), 0);
+    const carrierCost = c3.freight + c3.other + c3.loading - Math.min(c3.loading, recovered);
+    const e = members.reduce((a, m) => ({ approved: a.approved + (exp.get(m.id)?.approved ?? 0), pending: a.pending + (exp.get(m.id)?.pending ?? 0) }), { approved: 0, pending: 0 });
+    const revenue = num(g.total_revenue);
+    const cost = e.approved + carrierCost;
+    const hasRevenue = revenue > 0;
+    const hasCost = car.length > 0 || e.approved + e.pending > 0;
+    const is3pl = Boolean(g.carrier_supplier_id) || freight.length + pass.length + other.length > 0;
+    const state = hasRevenue && hasCost ? "Đã nhập đủ" : !hasRevenue && !hasCost ? "Chưa nhập" : !hasRevenue ? "Thiếu doanh thu" : "Thiếu chi phí";
+    const lock = cancelled ? "Chuyến đã hủy" : billed ? "Đã lập công nợ phải thu: hủy phiếu công nợ trước khi sửa" : "";
+    return {
+      id: head.id,
+      ids: members.map((m) => m.id),
+      code: g.shipment_code,
+      orderCode: g.order_code,
+      pickupAt: g.pickup_at,
+      status: g.status,
+      customer: g.customer_name ?? "",
+      route: [g.route_label ?? `${g.pickup_name ?? "-"} → ${g.delivery_name ?? "-"}`, g.empty_return_name].filter(Boolean).join(" → "),
+      plate: g.plate_number ?? "",
+      driver: g.driver_name ?? "",
+      carrier: g.carrier_name ?? "",
+      is3pl: opts.canView3pl && is3pl,
+      billed,
+      quantity: num(g.quantity),
+      pricingUnit: g.pricing_unit,
+      unitPrice: num(head.unit_price),
+      fuelRate: head.fuel_support_rate == null ? null : num(head.fuel_support_rate),
+      fuelAmount: num(g.fuel_support_amount),
+      transportTotal: num(g.transport_fee ?? num(g.freight_amount) + num(g.surcharge_amount) + num(g.fuel_support_amount)),
+      revenue,
+      passThrough: num(g.pass_through_amount),
+      priceLock: lock || (members.length > 1 && !tripPriced(g) ? "Xe ghép tính theo tấn/km: sửa từng chuyến ở khung Nhập cước" : ""),
+      fees,
+      feeLock: lock,
+      c3,
+      expApproved: e.approved,
+      expPending: e.pending,
+      cost,
+      profit: revenue - cost,
+      hasRevenue,
+      hasCost,
+      state,
+    };
+  });
+  return { rows, feeCols };
+}

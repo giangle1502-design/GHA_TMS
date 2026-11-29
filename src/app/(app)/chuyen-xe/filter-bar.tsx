@@ -14,8 +14,14 @@ export function ShipmentFilterBar({
   filters,
   carriers = null,
   carrierName,
+  basePath = "/chuyen-xe",
+  keep,
 }: {
   filters: Filters;
+  /** Trang nhận bộ lọc (mặc định Quản lý chuyến xe) */
+  basePath?: string;
+  /** Tham số giữ nguyên khi lọc (ví dụ tab đang xem) */
+  keep?: Record<string, string>;
   /** Nhà xe 3PL để lọc (null = không hiện ô lọc: người không có quyền xem 3PL) */
   carriers?: CarrierOption[] | null;
   carrierName?: string;
@@ -26,7 +32,8 @@ export function ShipmentFilterBar({
     const q = new URLSearchParams();
     for (const k of ["tu", "den", "tt", "kh", "pl", "q"] as const) if (next[k]) q.set(k, next[k]);
     for (const a of next.adv) q.append("a", a);
-    router.push(`/chuyen-xe?${q.toString()}`);
+    for (const [k, val] of Object.entries(keep ?? {})) if (val) q.set(k, val);
+    router.push(`${basePath}?${q.toString()}`);
   }
   function pickMonth(offset: number) {
     const next = { ...v, ...monthRangeYMD(todayVN(), offset) };
