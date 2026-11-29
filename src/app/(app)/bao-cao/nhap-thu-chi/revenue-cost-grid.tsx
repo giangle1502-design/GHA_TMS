@@ -148,6 +148,18 @@ export function RevenueCostGrid({
     // Phí chi hộ (nâng, hạ, cược cont…) kèm số hóa đơn để gửi khách
     for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
     out.push({
+      key: "invoice_no",
+      label: "Số HĐ cước",
+      width: 130,
+      tone: "rev",
+      hint: "Số hóa đơn cước GHA xuất cho khách. Bấm ô để gõ (Enter lưu và xuống dòng); nhập được cả qua Excel",
+      edit: "invoice",
+      value: (r) => r.invoiceNo,
+      render: function InvoiceCell(r: RcRow) {
+        return <TextCell row={r} field="invoice" editable={canEdit} />;
+      },
+    });
+    out.push({
       key: "refs_all",
       label: "Số HĐ (gộp)",
       width: 170,

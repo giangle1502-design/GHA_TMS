@@ -26,6 +26,8 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   priceLock: "",
   fees: { f1: { amount: 150_000, ref: "" } },
   feeLock: "",
+  invoiceNo: "",
+  invoiceLock: "",
   c3Invoice: "",
   c3PassRef: "",
   c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, lock: {} },
@@ -62,5 +64,9 @@ describe("Nhập doanh thu và chi phí", () => {
     expect(rcText(r, "feeref:f1")).toBe("0001, 0002");
     expect(rcValue(r, "feeref:f1")).toBeNull();
     expect(rcAllRefs(r)).toBe("0001, 0002");
+    const r2 = row({ invoiceNo: "0009", fees: { f1: { amount: 1, ref: "0001" } } });
+    expect(rcText(r2, "invoice")).toBe("0009");
+    expect(rcLock(r2, "invoice")).toBe("");
+    expect(rcAllRefs(r2)).toBe("0009, 0001");
   });
 });

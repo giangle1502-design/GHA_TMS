@@ -9,9 +9,9 @@ const MAX = 100_000_000_000;
 const changeSchema = z.object({
   shipmentId: z.uuid(),
   code: z.string().max(200),
-  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
   value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
-}).refine((c) => (c.field.startsWith("feeref:") ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
+}).refine((c) => (c.field === "invoice" || c.field.startsWith("feeref:") ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
 const batchSchema = z.array(changeSchema).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
 
 type Sb = Awaited<ReturnType<typeof createClient>>;
@@ -73,10 +73,20 @@ async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcCha
   const price = list.filter((c) => c.field === "price" || c.field === "fuel");
   const fees = list.filter((c) => c.field.startsWith("fee:") || c.field.startsWith("feeref:"));
   const carrier = list.filter((c) => c.field.startsWith("c3"));
+  const inv = list.filter((c) => c.field === "invoice");
+  await step(inv, () => saveInvoice(supabase, id, inv[0]));
   await step(price, () => savePrice(supabase, id, price));
   await step(fees, () => saveFees(supabase, id, fees));
   await step(carrier, () => saveCarrier(supabase, id, carrier));
   return out;
+}
+
+/** Số hóa đơn cước của chuyến (SQL 9042); sửa được cả khi đã lập công nợ */
+async function saveInvoice(supabase: Sb, id: string, c: Ch) {
+  const v = typeof c.value === "string" ? c.value.trim() : "";
+  const { data, error } = await supabase.from("shipments").update({ invoice_no: v || null }).eq("id", id).neq("status", "cancelled").select("id");
+  if (error) throw error;
+  if (!data?.length) throw new ActionError("Không sửa được chuyến (chuyến đã hủy hoặc không có quyền).");
 }
 
 /** Đơn giá, % dầu thu khách; tiền dầu do CSDL tự tính (Cước = Đơn giá × (1 + % dầu)) */
