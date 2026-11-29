@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { rcLock, rcValue, type RcRow } from "@/lib/finance/revenue-cost-types";
+
+const row = (p: Partial<RcRow> = {}): RcRow => ({
+  id: "a",
+  ids: ["a"],
+  code: "SHD-1",
+  orderCode: "DH-1",
+  pickupAt: "2026-11-20T01:00:00Z",
+  status: "closed",
+  customer: "VAP",
+  route: "A → B",
+  plate: "61H",
+  driver: "",
+  carrier: "",
+  is3pl: false,
+  billed: false,
+  quantity: 1,
+  pricingUnit: "trip",
+  unitPrice: 2_200_000,
+  fuelRate: null,
+  fuelAmount: 0,
+  transportTotal: 2_200_000,
+  revenue: 2_200_000,
+  passThrough: 0,
+  priceLock: "",
+  fees: { f1: { amount: 150_000, ref: "" } },
+  feeLock: "",
+  c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, lock: {} },
+  expApproved: 0,
+  expPending: 0,
+  cost: 0,
+  profit: 2_200_000,
+  hasRevenue: true,
+  hasCost: false,
+  state: "Thiếu chi phí",
+  ...p,
+});
+
+describe("Nhập doanh thu và chi phí", () => {
+  it("đọc giá trị ô nhập", () => {
+    const r = row();
+    expect(rcValue(r, "price")).toBe(2_200_000);
+    expect(rcValue(r, "fuel")).toBeNull();
+    expect(rcValue(r, "fee:f1")).toBe(150_000);
+    expect(rcValue(r, "fee:khac")).toBeNull();
+    expect(rcValue(r, "c3pass")).toBeNull();
+  });
+  it("khóa ô: xe nội bộ không có cước 3PL, đã lập công nợ, nhiều dòng phí", () => {
+    expect(rcLock(row(), "c3price")).toMatch(/nội bộ/);
+    expect(rcLock(row({ is3pl: true }), "c3price")).toBe("");
+    expect(rcLock(row({ priceLock: "Đã lập công nợ" }), "price")).toMatch(/công nợ/);
+    expect(rcLock(row({ fees: { f1: { amount: 1, ref: "", lock: "Nhiều dòng" } } }), "fee:f1")).toBe("Nhiều dòng");
+    expect(rcLock(row({ feeLock: "Chuyến đã hủy" }), "fee:f2")).toBe("Chuyến đã hủy");
+  });
+});
