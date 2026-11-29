@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rcLock, rcValue, type RcRow } from "@/lib/finance/revenue-cost-types";
+import { rcAllRefs, rcLock, rcText, rcValue, type RcRow } from "@/lib/finance/revenue-cost-types";
 
 const row = (p: Partial<RcRow> = {}): RcRow => ({
   id: "a",
@@ -26,6 +26,8 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   priceLock: "",
   fees: { f1: { amount: 150_000, ref: "" } },
   feeLock: "",
+  c3Invoice: "",
+  c3PassRef: "",
   c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, lock: {} },
   expApproved: 0,
   expPending: 0,
@@ -52,5 +54,13 @@ describe("Nhập doanh thu và chi phí", () => {
     expect(rcLock(row({ priceLock: "Đã lập công nợ" }), "price")).toMatch(/công nợ/);
     expect(rcLock(row({ fees: { f1: { amount: 1, ref: "", lock: "Nhiều dòng" } } }), "fee:f1")).toBe("Nhiều dòng");
     expect(rcLock(row({ feeLock: "Chuyến đã hủy" }), "fee:f2")).toBe("Chuyến đã hủy");
+    expect(rcLock(row(), "feeref:f1")).toBe("");
+    expect(rcLock(row(), "feeref:f2")).toMatch(/số tiền phí trước/);
+  });
+  it("số hóa đơn: đọc từng phí và gộp", () => {
+    const r = row({ fees: { f1: { amount: 1, ref: "0001, 0002" }, f2: { amount: 2, ref: "0002" }, f3: { amount: 3, ref: "" } } });
+    expect(rcText(r, "feeref:f1")).toBe("0001, 0002");
+    expect(rcValue(r, "feeref:f1")).toBeNull();
+    expect(rcAllRefs(r)).toBe("0001, 0002");
   });
 });

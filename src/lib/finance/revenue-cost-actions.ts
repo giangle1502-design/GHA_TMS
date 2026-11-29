@@ -9,13 +9,15 @@ const MAX = 100_000_000_000;
 const changeSchema = z.object({
   shipmentId: z.uuid(),
   code: z.string().max(200),
-  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|fee:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
-  value: z.number().min(0, "Số tiền không được âm").max(MAX).nullable(),
-});
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
+}).refine((c) => (c.field.startsWith("feeref:") ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
 const batchSchema = z.array(changeSchema).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
 
 type Sb = Awaited<ReturnType<typeof createClient>>;
 type Ch = z.infer<typeof changeSchema> & { field: RcField };
+/** Giá trị số của ô (ô số hóa đơn là chữ) */
+const nv = (c: { value: number | string | null } | undefined) => (typeof c?.value === "number" ? c.value : null);
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
 /**
@@ -30,8 +32,8 @@ export async function saveRevenueCost(input: RcChange[]): Promise<ActionResult<{
     if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
     const changes = p.data as Ch[];
     if (changes.some((c) => c.field.startsWith("c3")) && !me.permissions.has("carriers.view")) throw new ActionError("Bạn không có quyền nhập chi phí 3PL.");
-    if (changes.some((c) => c.field === "fuel" && c.value !== null && c.value > 100)) throw new ActionError("% dầu phải từ 0 đến 100.");
-    if (changes.some((c) => c.field === "c3fuel" && c.value !== null && c.value > 100)) throw new ActionError("% dầu 3PL phải từ 0 đến 100.");
+    if (changes.some((c) => c.field === "fuel" && typeof c.value === "number" && c.value > 100)) throw new ActionError("% dầu phải từ 0 đến 100.");
+    if (changes.some((c) => c.field === "c3fuel" && typeof c.value === "number" && c.value > 100)) throw new ActionError("% dầu 3PL phải từ 0 đến 100.");
     const supabase = await createClient();
 
     const by = new Map<string, Ch[]>();
@@ -69,7 +71,7 @@ async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcCha
     }
   };
   const price = list.filter((c) => c.field === "price" || c.field === "fuel");
-  const fees = list.filter((c) => c.field.startsWith("fee:"));
+  const fees = list.filter((c) => c.field.startsWith("fee:") || c.field.startsWith("feeref:"));
   const carrier = list.filter((c) => c.field.startsWith("c3"));
   await step(price, () => savePrice(supabase, id, price));
   await step(fees, () => saveFees(supabase, id, fees));
@@ -86,10 +88,10 @@ async function savePrice(supabase: Sb, id: string, list: Ch[]) {
   if (cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá.");
   const patch: Record<string, unknown> = {};
   for (const c of list) {
-    if (c.field === "price") patch.unit_price = c.value ?? 0;
+    if (c.field === "price") patch.unit_price = nv(c) ?? 0;
     else {
-      patch.fuel_support_rate = c.value;
-      if (c.value === null) Object.assign(patch, { fuel_support_base: null, fuel_support_amount: 0 });
+      patch.fuel_support_rate = nv(c);
+      if (nv(c) === null) Object.assign(patch, { fuel_support_base: null, fuel_support_amount: 0 });
       else if (!cur.fuel_support_base) patch.fuel_support_base = "freight_revenue";
     }
   }
@@ -115,7 +117,16 @@ async function saveFees(supabase: Sb, id: string, list: Ch[]) {
     quantity: s(l.quantity),
     unit_price: s(l.unit_price),
   }));
-  for (const c of list) {
+  // Số tiền trước, số hóa đơn sau (nhập cùng lúc phí mới + số HĐ)
+  for (const c of [...list].sort((a, b) => Number(a.field.startsWith("feeref:")) - Number(b.field.startsWith("feeref:")))) {
+    if (c.field.startsWith("feeref:")) {
+      const type = c.field.slice(7);
+      const mine = lines.filter((l) => l.fee_type_id === type);
+      if (mine.length > 1) throw new ActionError("Có nhiều dòng cùng loại phí: sửa số hóa đơn ở khung Nhập cước.");
+      if (!mine.length) throw new ActionError("Chưa có phí này: nhập số tiền phí trước rồi mới nhập số hóa đơn.");
+      mine[0].ref_no = typeof c.value === "string" ? c.value.trim() : "";
+      continue;
+    }
     const type = c.field.slice(4);
     const mine = lines.filter((l) => l.fee_type_id === type);
     if (mine.length > 1) throw new ActionError("Có nhiều dòng cùng loại phí: sửa ở khung Nhập cước.");
@@ -178,7 +189,7 @@ async function saveCarrier(supabase: Sb, id: string, list: Ch[]) {
     const fl = plain("freight");
     if (fl.length > 1) throw new ActionError("Chuyến có nhiều dòng cước 3PL: sửa ở khung Chi phí 3PL.");
     let line = fl[0];
-    if (pr && !pr.value) {
+    if (pr && !nv(pr)) {
       if (line) drop(line);
     } else {
       if (!line) {
@@ -191,11 +202,11 @@ async function saveCarrier(supabase: Sb, id: string, list: Ch[]) {
           line.fuel_pct = sup?.fuel_support_pct != null ? Number(sup.fuel_support_pct) : null;
         }
       }
-      const unit = pr ? pr.value : line.unit_price;
+      const unit = pr ? nv(pr) : line.unit_price;
       if (unit === null || unit === undefined) throw new ActionError("Cước 3PL đang nhập theo số tiền: nhập Đơn giá 3PL để tính lại theo % dầu.");
       line.unit_price = unit;
       line.quantity = line.quantity ?? 1;
-      if (fu) line.fuel_pct = fu.value;
+      if (fu) line.fuel_pct = nv(fu);
       line.amount = null; // CSDL tính: SL × đơn giá × (1 + % dầu)
     }
   }
@@ -207,10 +218,11 @@ async function saveCarrier(supabase: Sb, id: string, list: Ch[]) {
     if (!c) continue;
     const ls = plain(kind);
     if (ls.length > 1) throw new ActionError(`Chuyến có nhiều dòng ${kind === "other" ? "chi phí khác" : "chi hộ"} 3PL: sửa ở khung Chi phí 3PL.`);
-    if (!c.value) {
+    const amount = nv(c);
+    if (!amount) {
       if (ls[0]) drop(ls[0]);
-    } else if (ls[0]) Object.assign(ls[0], { amount: c.value, quantity: null, unit_price: null });
-    else lines.push({ ...blank(kind), amount: c.value } as (typeof lines)[number]);
+    } else if (ls[0]) Object.assign(ls[0], { amount, quantity: null, unit_price: null });
+    else lines.push({ ...blank(kind), amount } as (typeof lines)[number]);
   }
 
   const { error } = await supabase.rpc("set_shipment_carrier_costs", {

@@ -12,7 +12,7 @@ import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
 import { saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
-import { rcLock, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
+import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 
 type Col = ReportColumn<RcRow> & { edit?: RcField; percent?: boolean };
@@ -90,6 +90,22 @@ export function RevenueCostGrid({
       ...extra,
     });
     const feeCol = (t: RcFeeCol, defaultHidden: boolean) => editCol(`fee_${t.id}`, t.name, `fee:${t.id}`, "rev", `Phí thu khách "${t.name}"`, { defaultHidden });
+    const refCol = (t: RcFeeCol, defaultHidden: boolean): Col => {
+      const edit: RcField = `feeref:${t.id}`;
+      return {
+        key: `feeref_${t.id}`,
+        label: `Số HĐ ${t.name.replace(/^phí\s+/i, "")}`,
+        width: 130,
+        tone: "rev",
+        hint: `Số hóa đơn / chứng từ của "${t.name}" (gửi khách kèm bảng kê)`,
+        edit,
+        value: (r) => rcText(r, edit),
+        render: function RefCell(r: RcRow) {
+          return <TextCell row={r} field={edit} editable={canEdit} />;
+        },
+        defaultHidden,
+      };
+    };
     const c3 = (key: string, label: string, edit: RcField, hint: string, extra: Partial<Col> = {}) => editCol(key, label, edit, "cost", hint, extra);
 
     const out: Col[] = [
@@ -128,8 +144,17 @@ export function RevenueCostGrid({
     ];
     for (const t of feeCols.filter((t) => t.role === "freight")) out.push(feeCol(t, !t.used));
     out.push(calc("transport_total", "Tổng cước", "rev", "Đơn giá × SL × (1 + % dầu) + phụ phí + phí nhóm Phí vận chuyển", (r) => r.transportTotal));
-    for (const t of feeCols.filter((t) => t.role !== "freight" && t.role !== "pass_through")) out.push(feeCol(t, !t.used));
-    for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used));
+    for (const t of feeCols.filter((t) => t.role !== "freight" && t.role !== "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.refUsed));
+    // Phí chi hộ (nâng, hạ, cược cont…) kèm số hóa đơn để gửi khách
+    for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
+    out.push({
+      key: "refs_all",
+      label: "Số HĐ (gộp)",
+      width: 170,
+      tone: "rev",
+      hint: "Tất cả số hóa đơn / chứng từ của các phí thu khách trong chuyến, để chép gửi khách",
+      value: (r) => rcAllRefs(r),
+    });
     out.push(
       calc("revenue", "Doanh thu", "rev", "Tổng cước + phí tính doanh thu khác (không gồm chi hộ)", (r) => r.revenue),
       calc("pass_through", "Chi hộ thu khách", "rev", "Tổng phí chi hộ thu lại của khách, không tính lời/lỗ", (r) => r.passThrough || null),
@@ -139,6 +164,8 @@ export function RevenueCostGrid({
         render: (r) => (r.is3pl ? money(r.c3.freight) : <Na />),
       }),
       c3("c3_pass", "Chi hộ trả 3PL", "c3pass", "Nâng, hạ… nhà xe 3PL trả thay. Không trừ lời/lỗ vì đã thu lại khách"),
+      { key: "c3_pass_ref", label: "Số HĐ chi hộ 3PL", width: 140, tone: "cost", hint: "Số hóa đơn các khoản chi hộ nhà xe 3PL trả thay (sửa ở khung Chi phí 3PL)", value: (r) => r.c3PassRef, defaultHidden: true },
+      { key: "c3_invoice", label: "Số HĐ nhà xe 3PL", width: 140, tone: "cost", hint: "Số hóa đơn nhà xe 3PL xuất cho GHA (công nợ phải trả)", value: (r) => r.c3Invoice, defaultHidden: true },
       c3("c3_other", "Chi phí khác trả 3PL", "c3other", "Neo xe, vé… trả nhà xe 3PL (không gồm bốc xếp). Trừ vào lời/lỗ", { defaultHidden: true }),
       calc("c3_loading", "Chi bốc xếp", "cost", "Bốc xếp trả đơn vị bốc xếp (nhập ở nút Nhập cước → Chi phí 3PL, hoặc trang Bốc xếp 3PL)", (r) => r.c3.loading || null),
       calc("exp", "Chi phí chuyến", "cost", "Chi phí chuyến đã duyệt (ứng tiền, chi phí tài xế). Số trong ngoặc là khoản chờ duyệt", (r) => r.expApproved || null, {
@@ -368,6 +395,88 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
   );
 }
 
+/** Ô số hóa đơn (chữ) của phí thu khách: bấm để gõ, Enter lưu và xuống dòng, Esc thôi, xóa trống = bỏ số HĐ */
+function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editable: boolean }) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState("");
+  const [pending, start] = useTransition();
+  const skipBlur = useRef(false);
+  const text = rcText(row, field);
+  const lock = rcLock(row, field);
+  if (!editable || lock)
+    return (
+      <div className="truncate" title={text || lock || undefined}>
+        {text}
+      </div>
+    );
+  function commit(after?: () => void) {
+    if (val.trim() === text) {
+      setEditing(false);
+      return after?.();
+    }
+    start(async () => {
+      const res = await saveRevenueCost([{ shipmentId: row.id, code: row.code, field, value: val.trim() || null }]);
+      const err = !res.ok ? res.error : res.data?.results.find((x) => !x.ok)?.error;
+      if (err) return void toast.error(`${row.code}: ${err}`);
+      toast.success(`${row.code}: đã lưu số hóa đơn`);
+      setEditing(false);
+      after?.();
+      router.refresh();
+    });
+  }
+  if (editing)
+    return (
+      <input
+        autoFocus
+        aria-label={`Số hóa đơn chuyến ${row.code}`}
+        value={val}
+        disabled={pending}
+        maxLength={100}
+        placeholder="Ví dụ: 0001234"
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setVal(e.target.value)}
+        onBlur={() => {
+          if (skipBlur.current) return void (skipBlur.current = false);
+          if (!pending) commit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            skipBlur.current = true;
+            const td = e.currentTarget.closest("td");
+            commit(() => {
+              const tr = td?.parentElement;
+              const idx = tr && td ? Array.from(tr.children).indexOf(td) : -1;
+              const next = tr?.nextElementSibling?.children[idx] as HTMLElement | undefined;
+              setTimeout(() => next?.querySelector<HTMLButtonElement>("[data-rc-cell]")?.click(), 0);
+            });
+          } else if (e.key === "Escape") {
+            skipBlur.current = true;
+            setEditing(false);
+          }
+        }}
+        className="h-7 w-full min-w-0 rounded border border-ring bg-background px-1.5 text-sm outline-none"
+      />
+    );
+  return (
+    <button
+      type="button"
+      data-rc-cell
+      disabled={pending}
+      title={text ? `${text} (bấm để sửa)` : `Bấm để nhập số hóa đơn, chuyến ${row.code}`}
+      onClick={() => {
+        skipBlur.current = false;
+        setVal(text);
+        setEditing(true);
+      }}
+      className="flex h-7 w-full min-w-0 items-center rounded border border-dashed border-transparent px-1 hover:border-muted-foreground/50 hover:bg-background"
+    >
+      {pending ? <Loader2 className="size-3 animate-spin" /> : <span className={cn("truncate", !text && "text-xs text-muted-foreground")}>{text || "Nhập"}</span>}
+    </button>
+  );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Excel: xuất các cột đang hiện (cột gõ được tô vàng, có dấu ✎), sửa trong Excel, nhập lại → xem trước → ghi
 // ---------------------------------------------------------------------------------------------
@@ -402,7 +511,7 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
   for (const r of list) {
     const row = ws.addRow(
       cols.map((c) => {
-        if (c.edit) return rcValue(r, c.edit);
+        if (c.edit) return isTextField(c.edit) ? rcText(r, c.edit) || null : rcValue(r, c.edit);
         if (c.key === "pickup_at") return formatDate(r.pickupAt);
         const v = c.value(r);
         return v === undefined ? null : v;
@@ -423,7 +532,7 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-type PreviewChange = RcChange & { label: string; before: number | null; percent: boolean };
+type PreviewChange = RcChange & { label: string; before: number | string | null; percent: boolean };
 type Preview = { file: string; rows: number; changes: PreviewChange[]; problems: { line: number; code: string; text: string }[]; columns: string[] };
 
 function cellNumber(v: unknown, percent: boolean): number | null | "bad" {
@@ -476,12 +585,30 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
       problems.push({ line: i, code, text: "Không có trong bảng đang xem (đổi khoảng ngày / bộ lọc cho đúng rồi nhập lại)" });
       continue;
     }
-    for (const [ci, c] of map) {
+    // Cột số trước, cột số hóa đơn sau (số HĐ của phí vừa thêm trong cùng file vẫn ghi được)
+    const added = new Set<string>();
+    for (const [ci, c] of [...map].sort((a, b) => Number(isTextField(a[1].edit!)) - Number(isTextField(b[1].edit!)))) {
       const f = c.edit!;
+      const cellText = (row.getCell(ci).text ?? "").trim();
+      if (isTextField(f)) {
+        const before = rcText(r, f);
+        if (cellText === before) continue;
+        if (cellText.length > 100) {
+          problems.push({ line: i, code, text: `${c.label}: quá 100 ký tự` });
+          continue;
+        }
+        const lock = rcLock(r, f);
+        if (lock && !(added.has(f.slice(7)) && !r.feeLock && !r.fees[f.slice(7)])) {
+          problems.push({ line: i, code, text: `${c.label}: ${lock} (bỏ qua)` });
+          continue;
+        }
+        changes.push({ shipmentId: r.id, code: r.code, field: f, value: cellText || null, label: c.label, before: before || null, percent: false });
+        continue;
+      }
       const percent = Boolean(c.percent);
       const v = cellNumber(row.getCell(ci).value, percent);
       if (v === "bad") {
-        problems.push({ line: i, code, text: `${c.label}: "${String(row.getCell(ci).text)}" không phải số hợp lệ` });
+        problems.push({ line: i, code, text: `${c.label}: "${cellText}" không phải số hợp lệ` });
         continue;
       }
       if (percent && v !== null && v > 100) {
@@ -495,6 +622,7 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
         problems.push({ line: i, code, text: `${c.label}: ${lock} (bỏ qua)` });
         continue;
       }
+      if (f.startsWith("fee:") && v) added.add(f.slice(4));
       changes.push({ shipmentId: r.id, code: r.code, field: f, value: v === null ? null : Math.round(v * 100) / 100, label: c.label, before, percent });
     }
   }
@@ -505,7 +633,7 @@ function ImportPreview({ preview, onClose }: { preview: Preview; onClose: () => 
   const router = useRouter();
   const [pending, start] = useTransition();
   const [results, setResults] = useState<RcChangeResult[] | null>(null);
-  const fmt = (n: number | null, p: boolean) => (n === null ? "(trống)" : p ? `${formatNumber(n)}%` : formatNumber(n));
+  const fmt = (n: number | string | null, p: boolean) => (n === null || n === "" ? "(trống)" : typeof n === "string" ? n : p ? `${formatNumber(n)}%` : formatNumber(n));
   const failed = results?.filter((r) => !r.ok) ?? [];
 
   function apply() {

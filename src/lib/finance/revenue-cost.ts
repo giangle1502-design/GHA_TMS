@@ -9,6 +9,7 @@ type CarrierLine = {
   shipment_id: string;
   cost_kind: "freight" | "pass_through" | "other";
   amount: number | string;
+  ref_no: string | null;
   unit_price: number | string | null;
   fuel_pct: number | string | null;
   fee_type: { is_loading: boolean | null } | null;
@@ -41,16 +42,25 @@ async function collect<T>(ids: string[], q: (part: string[]) => PromiseLike<{ da
  */
 export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentListRow[], opts: { canView3pl: boolean }) {
   const ids = list.map((r) => r.id);
-  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines] = await Promise.all([
+  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines] = await Promise.all([
     supabase.from("fee_types").select("id, name, fee_group_id, sort_order, is_loading").eq("is_active", true).order("sort_order").order("name"),
     supabase.from("fee_groups").select("id, report_role, sort_order"),
     collect<FeeLine>(ids, (p) => supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount, fee_kind, ref_no").in("shipment_id", p)),
     opts.canView3pl
-      ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, amount, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
+      ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, amount, ref_no, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
       : Promise.resolve([] as CarrierLine[]),
     collect<ExpLine>(ids, (p) => supabase.from("shipment_expenses").select("shipment_id, amount, status").in("shipment_id", p).in("status", ["pending", "approved"]), true),
     collect<{ id: string }>(ids, (p) => supabase.from("shipments").select("id").in("id", p).not("receivable_id", "is", null)),
+    opts.canView3pl
+      ? collect<{ shipment_id: string; invoice_no: string | null }>(
+          ids,
+          (p) => supabase.from("payables").select("shipment_id, invoice_no").in("shipment_id", p).eq("kind", "carrier").neq("status", "cancelled"),
+          true,
+        )
+      : Promise.resolve([]),
   ]);
+  const payInv = new Map<string, string>();
+  for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
   const billedIds = new Set(billedLines.map((b) => b.id));
   if (typesRes.error) throw typesRes.error;
   const groups = new Map(((groupsRes.data ?? []) as { id: string; report_role: RcFeeRole; sort_order: number | null }[]).map((g) => [g.id, g]));
@@ -64,6 +74,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
     feeBy.set(k, [...(feeBy.get(k) ?? []), l]);
   }
   const used = new Set(feeLines.map((l) => l.fee_type_id).filter(Boolean) as string[]);
+  const refUsed = new Set(feeLines.filter((l) => l.ref_no).map((l) => l.fee_type_id).filter(Boolean) as string[]);
   // Bốc xếp khách trả lại dạng chi hộ: trừ vào chi bốc xếp 3PL (như lời/lỗ chuyến của hệ thống)
   const loadingRecovered = new Map<string, number>();
   for (const l of feeLines)
@@ -82,7 +93,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   const gsort = (t: { fee_group_id: string | null }) => groups.get(t.fee_group_id ?? "")?.sort_order ?? 9999;
   const feeCols: RcFeeCol[] = [...types]
     .sort((a, b) => gsort(a) - gsort(b) || (a.sort_order ?? 0) - (b.sort_order ?? 0))
-    .map((t) => ({ id: t.id, name: t.name, role: role(t), used: used.has(t.id) }));
+    .map((t) => ({ id: t.id, name: t.name, role: role(t), used: used.has(t.id), refUsed: refUsed.has(t.id) }));
 
   const rows: RcRow[] = mergeLoadGroups(list).map((g) => {
     const members = rowMembers(g);
@@ -155,6 +166,8 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       priceLock: lock || (members.length > 1 && !tripPriced(g) ? "Xe ghép tính theo tấn/km: sửa từng chuyến ở khung Nhập cước" : ""),
       fees,
       feeLock: lock,
+      c3Invoice: [...new Set(members.map((m) => payInv.get(m.id)).filter(Boolean))].join(", "),
+      c3PassRef: [...new Set(pass.map((l) => l.ref_no).filter(Boolean))].join(", "),
       c3,
       expApproved: e.approved,
       expPending: e.pending,
