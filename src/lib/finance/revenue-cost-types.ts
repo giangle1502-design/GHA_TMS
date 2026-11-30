@@ -16,10 +16,11 @@ export type RcField =
   | "c3pass" // Chi hộ trả 3PL
   | "c3other" // Chi phí khác trả 3PL (không gồm bốc xếp)
   | `fee:${string}` // Phí thu khách theo loại
-  | `feeref:${string}`; // Số hóa đơn / chứng từ của phí thu khách (chữ)
+  | `feeref:${string}` // Số hóa đơn / chứng từ của phí thu khách (chữ)
+  | "invoice"; // Số hóa đơn cước GHA xuất cho khách (shipments.invoice_no, chữ)
 
 /** Ô chữ (số hóa đơn), các ô còn lại là số */
-export const isTextField = (f: RcField) => f.startsWith("feeref:");
+export const isTextField = (f: RcField) => f === "invoice" || f.startsWith("feeref:");
 
 /** Một thay đổi gửi lên máy chủ: ghi vào chuyến đầu (đại diện) của dòng */
 export type RcChange = { shipmentId: string; code: string; field: RcField; value: number | string | null };
@@ -56,6 +57,9 @@ export type RcRow = {
   fees: Record<string, { amount: number; ref: string; lock?: string }>;
   /** Lý do khóa mọi ô phí thu khách (đã lập công nợ, chuyến hủy) */
   feeLock: string;
+  /** Số hóa đơn cước (GHA xuất cho khách) và lý do không sửa được */
+  invoiceNo: string;
+  invoiceLock: string;
   /** Số HĐ nhà xe 3PL (công nợ phải trả) và số HĐ của các khoản chi hộ 3PL */
   c3Invoice: string;
   c3PassRef: string;
@@ -79,12 +83,13 @@ export type RcRow = {
 
 /** Số HĐ của phí thu khách (ô chữ) */
 export function rcText(r: RcRow, f: RcField): string {
+  if (f === "invoice") return r.invoiceNo;
   return r.fees[f.slice(7)]?.ref ?? "";
 }
 
-/** Tất cả số HĐ phí thu khách của chuyến (gộp, để gửi khách) */
+/** Tất cả số HĐ của chuyến: HĐ cước + HĐ các phí thu khách (gộp, để gửi khách) */
 export function rcAllRefs(r: RcRow): string {
-  return [...new Set(Object.values(r.fees).flatMap((x) => x.ref.split(", ").filter(Boolean)))].join(", ");
+  return [...new Set([r.invoiceNo, ...Object.values(r.fees).map((x) => x.ref)].flatMap((x) => x.split(", ").filter(Boolean)))].join(", ");
 }
 
 /** Giá trị hiện tại của một ô nhập được (null = trống) */
@@ -103,6 +108,7 @@ export function rcValue(r: RcRow, f: RcField): number | null {
 /** Lý do ô này không sửa được (trống = sửa được) */
 export function rcLock(r: RcRow, f: RcField): string {
   if (f === "price" || f === "fuel") return r.priceLock;
+  if (f === "invoice") return r.invoiceLock;
   if (f.startsWith("fee:")) return r.feeLock || r.fees[f.slice(4)]?.lock || "";
   if (f.startsWith("feeref:")) {
     const x = r.fees[f.slice(7)];

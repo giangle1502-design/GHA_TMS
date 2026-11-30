@@ -50,7 +50,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, amount, ref_no, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
       : Promise.resolve([] as CarrierLine[]),
     collect<ExpLine>(ids, (p) => supabase.from("shipment_expenses").select("shipment_id, amount, status").in("shipment_id", p).in("status", ["pending", "approved"]), true),
-    collect<{ id: string }>(ids, (p) => supabase.from("shipments").select("id").in("id", p).not("receivable_id", "is", null)),
+    shipmentExtras(supabase, ids),
     opts.canView3pl
       ? collect<{ shipment_id: string; invoice_no: string | null }>(
           ids,
@@ -61,7 +61,8 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   ]);
   const payInv = new Map<string, string>();
   for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
-  const billedIds = new Set(billedLines.map((b) => b.id));
+  const billedIds = new Set(billedLines.filter((b) => b.receivable_id).map((b) => b.id));
+  const invoiceOf = new Map(billedLines.filter((b) => b.invoice_no).map((b) => [b.id, b.invoice_no as string]));
   if (typesRes.error) throw typesRes.error;
   const groups = new Map(((groupsRes.data ?? []) as { id: string; report_role: RcFeeRole; sort_order: number | null }[]).map((g) => [g.id, g]));
   const types = (typesRes.data ?? []) as { id: string; name: string; fee_group_id: string | null; sort_order: number | null; is_loading: boolean | null }[];
@@ -166,6 +167,8 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       priceLock: lock || (members.length > 1 && !tripPriced(g) ? "Xe ghép tính theo tấn/km: sửa từng chuyến ở khung Nhập cước" : ""),
       fees,
       feeLock: lock,
+      invoiceNo: [...new Set(members.map((m) => invoiceOf.get(m.id)).filter(Boolean))].join(", "),
+      invoiceLock: cancelled ? "Chuyến đã hủy" : members.length > 1 && members.slice(1).some((m) => invoiceOf.get(m.id)) ? MULTI : "",
       c3Invoice: [...new Set(members.map((m) => payInv.get(m.id)).filter(Boolean))].join(", "),
       c3PassRef: [...new Set(pass.map((l) => l.ref_no).filter(Boolean))].join(", "),
       c3,
@@ -179,4 +182,14 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
     };
   });
   return { rows, feeCols };
+}
+
+/** Công nợ phải thu + số HĐ cước của chuyến; CSDL chưa chạy SQL 9042 (chưa có invoice_no) thì chỉ đọc công nợ */
+async function shipmentExtras(supabase: SupabaseClient, ids: string[]) {
+  type X = { id: string; receivable_id: string | null; invoice_no?: string | null };
+  try {
+    return await collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, invoice_no").in("id", p));
+  } catch {
+    return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id").in("id", p));
+  }
 }

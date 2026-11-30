@@ -308,9 +308,18 @@ async function insertShipments(
   }
   for (const [i, rows] of fees.entries()) {
     if (!rows.length || !created.shipments[i]) continue;
+    // Phí CSDL tự thêm lúc tạo chuyến (phụ thu vé mặc định theo cảng, SQL 9042): giữ lại nếu form chưa có loại phí đó
+    const { data: auto } = await supabase.from("shipment_fees").select("fee_type_id, amount, note").eq("shipment_id", created.shipments[i].id);
+    const have = new Set(rows.map((r) => r.fee_type_id));
+    const merged = [
+      ...rows,
+      ...((auto ?? []) as { fee_type_id: string; amount: number; note: string | null }[])
+        .filter((a) => !have.has(a.fee_type_id))
+        .map((a) => ({ fee_type_id: a.fee_type_id, amount: a.amount, note: a.note ?? "", declaration_type_id: "", ref_no: "", quantity: "", unit_price: "" })),
+    ];
     const r = await supabase.rpc("set_shipment_fees", {
       p_shipment_id: created.shipments[i].id,
-      p_fees: rows,
+      p_fees: merged,
     });
     if (r.error) created.itemsError = `Chưa lưu được phí thu khách của chuyến ${created.shipments[i].shipment_code}: ${toUserMessage(r.error)}. Mở chi tiết chuyến để nhập lại.`;
   }
