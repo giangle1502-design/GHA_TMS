@@ -157,6 +157,8 @@ export type StockTargetOptions = {
   needsBin?: boolean;
   /** Chuyến đi qua kho GHA theo địa điểm (không chọn trên đơn) */
   viaLocation?: boolean;
+  /** Không chọn trên đơn: chiều kho tự suy theo điểm nhận / giao là bãi GHA (giao tới bãi = nhập, lấy ở bãi = xuất) */
+  derivedKind?: "receipt" | "issue" | "transfer" | null;
 };
 
 const encode = (kind: string | null, bin: string | null) => (kind === "receipt" || kind === "issue" ? `${kind}:${bin ?? ""}` : kind === "none" ? "none" : "");
@@ -186,9 +188,11 @@ export async function stockTargetOptions(input: { orderId?: string | null; shipm
       const o = (data as unknown as { transport_orders: { stock_kind: string | null; stock_bin_id: string | null } | null }).transport_orders;
       const own = data.stock_kind as string | null;
       const value = own ? encode(own, (data.stock_bin_id as string | null) ?? (own === o?.stock_kind ? (o?.stock_bin_id ?? null) : null)) : encode(o?.stock_kind ?? null, (data.stock_bin_id as string | null) ?? o?.stock_bin_id ?? null);
-      const sug = await supabase.from("stock_shipment_suggestions").select("needs_bin").eq("shipment_id", input.shipmentId).maybeSingle();
+      const sug = await supabase.from("stock_shipment_suggestions").select("needs_bin, kind").eq("shipment_id", input.shipmentId).maybeSingle();
       const viaLocation = !value && Boolean(sug.data);
-      return { bins, value, inherited: !own, needsBin: Boolean(sug.data?.needs_bin), viaLocation };
+      const k = sug.data?.kind as string | null | undefined;
+      const derivedKind = viaLocation && (k === "receipt" || k === "issue" || k === "transfer") ? k : null;
+      return { bins, value, inherited: !own, needsBin: Boolean(sug.data?.needs_bin), viaLocation, derivedKind };
     }
     if (input.orderId && uuid.safeParse(input.orderId).success) {
       const [{ data, error }, shipRes] = await Promise.all([

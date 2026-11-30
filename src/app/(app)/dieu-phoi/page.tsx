@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { StockBinReminder, loadNeedBinTrips } from "@/components/inventory/stock-bin-reminder";
 import { attachContainerNo, attachPayAndContainer } from "@/lib/shipment-container";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -80,7 +81,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   let cancelQ = applyShipmentFilters(supabase.from("shipment_list").select("id", { count: "exact", head: true }), { ...f, tt: "" }).eq("status", "cancelled");
   if (xe) cancelQ = cancelQ.eq("vehicle_id", xe);
   if (tx) cancelQ = cancelQ.eq("driver_id", tx);
-  const [listRes, upcomingRes, free, view, advLabels, approvalRes, delegationRes, attPendingRes, routeGapRes, cancelRes, carriers, plName, driverAppIds] = await Promise.all([
+  const [listRes, upcomingRes, free, view, advLabels, approvalRes, delegationRes, attPendingRes, routeGapRes, cancelRes, carriers, plName, driverAppIds, needBin] = await Promise.all([
     listQ.order("pickup_at").order("shipment_code").limit(MAX_ROWS),
     // Chuyến chưa phân công ở ngoài khoảng ngày đang xem (từ hôm nay trở đi)
     supabase
@@ -109,6 +110,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
     driverAppCarrierIds(supabase),
+    loadNeedBinTrips(supabase, me.permissions.has("inventory.create")),
   ]);
   const cancelledCount = cancelRes.count ?? 0;
   // Lỗi (ví dụ DB chưa nâng cấp chấm công) thì bỏ qua, không chặn màn Điều phối
@@ -241,6 +243,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
 
       <DelegateNotice info={delegation} />
+      <StockBinReminder rows={needBin} />
       {routeGaps > 0 ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <span>

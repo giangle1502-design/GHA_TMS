@@ -48,8 +48,11 @@ select tests.assert((select kind = 'receipt' and to_bin_id = (select id from pub
   from public.stock_shipment_suggestions where shipment_id = 'f9260000-0000-0000-0000-000000000001'), 'Gợi ý: chuyến của đơn chọn nhập GHA2');
 select tests.assert((select kind = 'issue' and needs_bin from public.stock_shipment_suggestions where shipment_id = 'f9260000-0000-0000-0000-000000000002'),
   'Gợi ý: đơn chọn xuất chưa có vị trí thì báo "chưa chọn vị trí"');
-select tests.assert(not exists (select 1 from public.stock_shipment_suggestions where shipment_id in ('f9260000-0000-0000-0000-000000000003', 'f9260000-0000-0000-0000-000000000004')),
-  'Gợi ý: không có chuyến "không qua kho" và chuyến không liên quan kho');
+select tests.assert(not exists (select 1 from public.stock_shipment_suggestions where shipment_id = 'f9260000-0000-0000-0000-000000000003'),
+  'Gợi ý: không có chuyến "không qua kho"');
+-- Từ 9043: S4 không chọn gì nhưng điểm giao là bãi GHA → nhập kho, chờ chọn GHA1 / GHA2
+select tests.assert((select kind = 'receipt' and needs_bin from public.stock_shipment_suggestions where shipment_id = 'f9260000-0000-0000-0000-000000000004'),
+  'Gợi ý: điểm giao bãi GHA, chưa chọn vị trí');
 
 -- Hoàn thành S1: tự lập phiếu nhập vào GHA2 dù địa điểm chưa gắn kho
 update public.shipments set status = 'driver_completed', completed_at = now() where id = 'f9260000-0000-0000-0000-000000000001';
