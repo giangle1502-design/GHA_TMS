@@ -10,6 +10,7 @@ import { actForDriver } from "@/app/(app)/dieu-phoi/actions";
 import { uploadStaffDocuments, type StaffFile } from "@/components/finance/upload";
 import { StockTargetSelect } from "@/components/inventory/stock-target-select";
 import { setStockTarget, type StockTargetOptions } from "@/lib/inventory/actions";
+import { derivedStockLabel } from "@/lib/inventory/gha-location";
 
 const RESULTS = [
   { value: "full", label: "Giao đủ" },
@@ -95,7 +96,8 @@ function CompleteDialog({
   const [stockValue, setStockValue] = useState(stock?.value ?? "");
   const [stockSaved, setStockSaved] = useState(false);
   // Đơn / chuyến chọn Nhập / Xuất kho GHA mà chưa có vị trí: bắt buộc chọn GHA1 / GHA2
-  const stockNeedsBin = /^(receipt|issue):$/.test(stockValue);
+  // Không chọn mà điểm nhận / giao là bãi GHA (tự suy Nhập / Xuất) cũng phải chọn GHA1 / GHA2
+  const stockNeedsBin = /^(receipt|issue):$/.test(stockValue) || (stockValue === "" && Boolean(stock?.needsBin));
   const [files, setFiles] = useState<StaffFile[]>([]);
   const [docType, setDocType] = useState<StaffFile["docType"]>("delivery_note");
   const [result, setResult] = useState<(typeof RESULTS)[number]["value"]>("full");
@@ -262,8 +264,13 @@ function CompleteDialog({
               onChange={setStockValue}
               disabled={stockSaved}
               allowPending={false}
-              emptyLabel={stock.viaLocation ? "Theo địa điểm gắn với kho" : "Chưa chọn"}
+              emptyLabel={stock.viaLocation ? derivedStockLabel(stock.derivedKind) + (stock.needsBin ? " (chưa chọn vị trí)" : "") : "Chưa chọn"}
             />
+            {stockNeedsBin ? (
+              <p className="text-xs text-amber-800 dark:text-amber-200">
+                {stock.derivedKind === "issue" || /^issue:/.test(stockValue) ? "Điểm nhận là bãi xe GHA: chọn Xuất từ GHA1 hoặc GHA2 để trừ tồn." : "Điểm giao là bãi xe GHA: chọn Nhập vào GHA1 hoặc GHA2 để cộng tồn."}
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">Hoàn thành chuyến tự lập phiếu nhập / xuất kho vào vị trí này.</p>
           </div>
         ) : stock ? (

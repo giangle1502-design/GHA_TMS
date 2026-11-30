@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { StockBinReminder, loadNeedBinTrips } from "@/components/inventory/stock-bin-reminder";
 import { attachPayAndContainer } from "@/lib/shipment-container";
 import Link from "next/link";
 import { Ban, ClipboardPaste, FileSpreadsheet, ReceiptText } from "lucide-react";
@@ -62,7 +63,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Lọc "Chỉ chuyến 3PL": xếp theo nhà xe trước để gom chuyến từng nhà xe
   if (f.pl === "3pl") listQ = listQ.order("carrier_name");
 
-  const [listRes, sumRes, view, advLabels, carriers, plName] = await Promise.all([
+  const [listRes, sumRes, view, advLabels, carriers, plName, needBin] = await Promise.all([
     listQ
       .order("pickup_at", { ascending: false })
       .order("shipment_code", { ascending: false })
@@ -80,6 +81,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     advRefLabels(supabase, f.adv, [...SHIPMENT_ADV_FIELDS, ...custom.adv]),
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
+    loadNeedBinTrips(supabase, me.permissions.has("inventory.create")),
   ]);
   if (listRes.error) throw listRes.error;
   if (sumRes.error) throw sumRes.error;
@@ -181,6 +183,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           </>
         }
       />
+      <StockBinReminder rows={needBin} />
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
       <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} />
       <div className={`mb-3 grid grid-cols-2 gap-2 ${money.other ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>

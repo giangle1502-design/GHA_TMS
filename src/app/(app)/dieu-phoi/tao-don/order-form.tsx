@@ -24,6 +24,7 @@ import { PRICING_UNITS } from "@/lib/status";
 import { VehicleSourcePicker, type VehicleSource } from "@/components/dispatch/vehicle-source-picker";
 import { setStockTarget, type StockTargetOptions } from "@/lib/inventory/actions";
 import { StockTargetSelect } from "@/components/inventory/stock-target-select";
+import { derivedStockLabel, isGhaStockPlace } from "@/lib/inventory/gha-location";
 import { createOrder, customerDefaultPayer, quoteShipment, updateOrderFull, vehicleDefaultDriver, type QuoteResult } from "../actions";
 import { shipmentStatus } from "@/lib/status";
 import { normalizeContainerNo } from "@/lib/shipment-container";
@@ -761,6 +762,37 @@ function ShipmentEditor({
       alive = false;
     };
   }, [row.pickupLocationId]);
+  // Điểm nhận / điểm giao là BÃI XE GHA: tự nhập kho (giao tới bãi) / xuất kho (lấy ở bãi) → nhắc chọn GHA1 / GHA2
+  const [ghaPlace, setGhaPlace] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!stockBins) return;
+    const ids = [row.pickupLocationId, row.deliveryLocationId].filter(Boolean);
+    if (!ids.length) return;
+    let alive = true;
+    searchReferences("locations", "", ids).then((r) => {
+      if (!alive || !r.ok) return;
+      const m: Record<string, boolean> = {};
+      for (const id of ids) m[id] = isGhaStockPlace(r.data?.find((o) => o.value === id)?.label);
+      setGhaPlace((p) => ({ ...p, ...m }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [stockBins, row.pickupLocationId, row.deliveryLocationId]);
+  const pickupGha = Boolean(row.pickupLocationId && ghaPlace[row.pickupLocationId]);
+  const deliveryGha = Boolean(row.deliveryLocationId && ghaPlace[row.deliveryLocationId]);
+  const ghaKind: "receipt" | "issue" | null = deliveryGha && !pickupGha ? "receipt" : pickupGha && !deliveryGha ? "issue" : null;
+  const stockVal = row.stock ?? "";
+  const stockWarn: string | null = !stockBins || !ghaKind || stockVal === "none" || new RegExp(`^${ghaKind}:.+`).test(stockVal)
+    ? null
+    : /^(receipt|issue):.+/.test(stockVal)
+      ? ghaKind === "receipt"
+        ? "Điểm giao là bãi xe GHA nhưng ô Kho GHA đang chọn Xuất: kiểm tra lại (giao tới bãi = Nhập kho)."
+        : "Điểm nhận là bãi xe GHA nhưng ô Kho GHA đang chọn Nhập: kiểm tra lại (lấy ở bãi = Xuất kho)."
+      : ghaKind === "receipt"
+        ? "Điểm giao là bãi xe GHA: chọn Nhập vào GHA1 hoặc GHA2 để cộng tồn kho."
+        : "Điểm nhận là bãi xe GHA: chọn Xuất từ GHA1 hoặc GHA2 để trừ tồn kho.";
+
   useEffect(() => {
     if (!pickupIsPort || row.id || autoPortTick.current === row.pickupLocationId) return;
     autoPortTick.current = row.pickupLocationId;
@@ -1166,7 +1198,7 @@ function ShipmentEditor({
             idPrefix={`s${row.key}-it-`}
             headerExtra={
               stockBins ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Label htmlFor={`s${row.key}-stock`} className="text-sm whitespace-nowrap">
                     Kho GHA
                   </Label>
@@ -1176,8 +1208,18 @@ function ShipmentEditor({
                     bins={stockBins}
                     value={row.stock ?? ""}
                     onChange={(v) => onChange({ stock: v })}
-                    emptyLabel="Không chọn (theo địa điểm)"
+                    emptyLabel={ghaKind ? derivedStockLabel(ghaKind) + " (chưa chọn vị trí)" : "Không chọn (theo địa điểm)"}
                   />
+                  {stockWarn && ghaKind ? (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                      <span>{stockWarn}</span>
+                      {stockBins.map((b) => (
+                        <Button key={b.id} type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => onChange({ stock: `${ghaKind}:${b.id}` })}>
+                          {ghaKind === "receipt" ? "Nhập vào" : "Xuất từ"} {b.label}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null
             }
