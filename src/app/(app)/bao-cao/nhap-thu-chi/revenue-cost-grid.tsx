@@ -9,11 +9,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ReportGrid, type ReportColumn } from "@/components/grid/report-grid";
 import { QuickFreightDialog } from "@/components/dispatch/quick-freight-dialog";
 import type { TableViewConfig } from "@/lib/entities/types";
-import { formatDate, formatNumber } from "@/lib/format";
+import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
 import { saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
 import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
+import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
 
 type Col = ReportColumn<RcRow> & { edit?: RcField; percent?: boolean };
 
@@ -40,20 +41,20 @@ const fold = (v: string) =>
 
 /** Bảng Nhập doanh thu và chi phí: mỗi mã chuyến một dòng, gõ số vào ô, xuất / nhập lại Excel có kiểm tra */
 export function RevenueCostGrid({
-  rows,
   feeCols,
   view,
   canEdit,
   exportName,
   emptyText,
 }: {
-  rows: RcRow[];
   feeCols: RcFeeCol[];
   view: TableViewConfig | null;
   canEdit: boolean;
   exportName: { filename: string; title: string };
   emptyText: string;
 }) {
+  // Dòng đã cập nhật theo số vừa gõ (không chờ tải lại trang)
+  const { rows } = useRcLive();
   const [freight, setFreight] = useState<RcRow | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -255,6 +256,7 @@ export function RevenueCostGrid({
         toolbar={
           canEdit ? (
             <>
+              <SaveStatus />
               <input ref={fileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => e.target.files?.[0] && void onFile(e.target.files[0])} />
               <Button
                 variant="outline"
@@ -302,19 +304,43 @@ function Na() {
   );
 }
 
+/** Chuyển sang ô gõ được kế tiếp: Enter = ô cùng cột dòng dưới, Tab = ô bên phải */
+function move(from: HTMLElement | null, dir: "down" | "right") {
+  const td = from?.closest("td");
+  const tr = td?.parentElement;
+  if (!td || !tr) return;
+  const idx = Array.from(tr.children).indexOf(td);
+  const target =
+    dir === "down"
+      ? (tr.nextElementSibling?.children[idx] as HTMLElement | undefined)
+      : (Array.from(tr.children)
+          .slice(idx + 1)
+          .find((c) => c.querySelector("[data-rc-cell]")) as HTMLElement | undefined);
+  setTimeout(() => target?.querySelector<HTMLButtonElement>("[data-rc-cell]")?.click(), 0);
+}
+
+/** Viền / dấu trạng thái của ô: đang lưu (chấm vàng nhỏ), lưu hỏng (viền đỏ) */
+function cellTone(state: CellState | undefined) {
+  return state?.status === "error" ? "border-destructive bg-destructive/10" : "border-transparent";
+}
+function SavingDot({ state }: { state: CellState | undefined }) {
+  if (state?.status !== "saving") return null;
+  return <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-amber-500" aria-label="Đang lưu" />;
+}
+
 /**
- * Ô số gõ thẳng trên bảng: bấm là gõ, số tự thêm dấu phẩy hàng nghìn, Enter lưu và xuống ô cùng cột dòng dưới,
- * Tab sang ô bên phải, Esc thôi, xóa trống = bỏ khoản đó.
+ * Ô số gõ thẳng trên bảng: bấm là gõ, số tự thêm dấu phẩy hàng nghìn, Enter xong và xuống ô cùng cột dòng dưới,
+ * Tab sang ô bên phải, Esc thôi, xóa trống = bỏ khoản đó. Gõ xong là hiện ngay, lưu ngầm phía sau (không chờ).
  */
 function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcField; percent?: boolean; editable: boolean }) {
-  const router = useRouter();
+  const { saver } = useRcLive();
+  const state = useRcCell(row.id, field);
   const [editing, setEditing] = useState(false);
   const [val, setVal] = useState("");
-  const [pending, start] = useTransition();
   const skipBlur = useRef(false);
-  const cur = rcValue(row, field);
+  const shown = state && state.status !== "error" ? (state.value as number | null) : rcValue(row, field);
   const lock = rcLock(row, field);
-  const text = cur === null ? "" : percent ? formatNumber(cur) : formatNumber(cur);
+  const text = shown === null ? "" : formatNumber(shown);
   if (field.startsWith("c3") && !row.is3pl) return <Na />;
   if (!editable || lock)
     return (
@@ -323,37 +349,24 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
       </div>
     );
 
-  const original = text;
-  function move(e: { currentTarget: HTMLElement }, dir: "down" | "right") {
-    const td = e.currentTarget.closest("td");
-    const tr = td?.parentElement;
-    if (!td || !tr) return;
-    const idx = Array.from(tr.children).indexOf(td);
-    const target =
-      dir === "down"
-        ? (tr.nextElementSibling?.children[idx] as HTMLElement | undefined)
-        : (Array.from(tr.children)
-            .slice(idx + 1)
-            .find((c) => c.querySelector("[data-rc-cell]")) as HTMLElement | undefined);
-    setTimeout(() => target?.querySelector<HTMLButtonElement>("[data-rc-cell]")?.click(), 0);
-  }
-  function commit(after?: () => void) {
-    if (val.trim() === original.trim()) {
+  /** Kiểm tra số, ghi nhận để lưu nền; trả false nếu số sai (giữ ô mở để sửa) */
+  function commit(): boolean {
+    if (val.trim() === text.trim()) {
       setEditing(false);
-      return after?.();
+      return true;
     }
     const n = val.trim() === "" ? null : parseNumberVN(val, !percent);
-    if (n !== null && (Number.isNaN(n) || n < 0)) return void toast.error("Số không hợp lệ");
-    if (percent && n !== null && n > 100) return void toast.error("% dầu từ 0 đến 100");
-    start(async () => {
-      const res = await saveRevenueCost([{ shipmentId: row.id, code: row.code, field, value: n }]);
-      const err = !res.ok ? res.error : res.data?.results.find((x) => !x.ok)?.error;
-      if (err) return void toast.error(`${row.code}: ${err}`);
-      toast.success(`${row.code}: đã lưu`);
-      setEditing(false);
-      after?.();
-      router.refresh();
-    });
+    if (n !== null && (Number.isNaN(n) || n < 0)) {
+      toast.error("Số không hợp lệ");
+      return false;
+    }
+    if (percent && n !== null && n > 100) {
+      toast.error("% dầu từ 0 đến 100");
+      return false;
+    }
+    saver.set({ shipmentId: row.id, code: row.code, field, value: n });
+    setEditing(false);
+    return true;
   }
 
   if (editing)
@@ -362,7 +375,6 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
         autoFocus
         aria-label={`Chuyến ${row.code}`}
         value={val}
-        disabled={pending}
         inputMode="decimal"
         maxLength={20}
         onFocus={(e) => e.target.select()}
@@ -373,14 +385,16 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
         }}
         onBlur={() => {
           if (skipBlur.current) return void (skipBlur.current = false);
-          if (!pending) commit();
+          commit();
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === "Tab") {
             e.preventDefault();
             skipBlur.current = true;
             const t = e.currentTarget;
-            commit(() => move({ currentTarget: t }, e.key === "Enter" ? "down" : "right"));
+            const dir = e.key === "Enter" ? "down" : "right";
+            if (commit()) move(t, dir);
+            else skipBlur.current = false;
           } else if (e.key === "Escape") {
             skipBlur.current = true;
             setEditing(false);
@@ -393,49 +407,44 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
     <button
       type="button"
       data-rc-cell
-      disabled={pending}
-      title={`Bấm để nhập, chuyến ${row.code}`}
+      title={state?.status === "error" ? `Chưa lưu được ${state.value === null ? "(xóa trống)" : formatNumber(state.value as number)}: ${state.error}. Bấm để gõ lại` : `Bấm để nhập, chuyến ${row.code}`}
       onClick={() => {
         skipBlur.current = false;
-        setVal(original);
+        saver.clearError(row.id, field);
+        setVal(text);
         setEditing(true);
       }}
-      className="flex h-7 w-full min-w-0 items-center justify-end rounded border border-dashed border-transparent px-1 tabular-nums hover:border-muted-foreground/50 hover:bg-background"
+      className={cn(
+        "relative flex h-7 w-full min-w-0 items-center justify-end rounded border border-dashed px-1 tabular-nums hover:border-muted-foreground/50 hover:bg-background",
+        cellTone(state),
+      )}
     >
-      {pending ? <Loader2 className="size-3 animate-spin" /> : <span className={cn("truncate", !text && "text-xs text-muted-foreground")}>{text || "Nhập"}</span>}
+      <SavingDot state={state} />
+      <span className={cn("truncate", !text && "text-xs text-muted-foreground")}>{text || "Nhập"}</span>
     </button>
   );
 }
 
-/** Ô số hóa đơn (chữ) của phí thu khách: bấm để gõ, Enter lưu và xuống dòng, Esc thôi, xóa trống = bỏ số HĐ */
+/** Ô số hóa đơn (chữ): bấm để gõ, Enter xong và xuống dòng, Esc thôi, xóa trống = bỏ số HĐ. Lưu ngầm như ô số */
 function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editable: boolean }) {
-  const router = useRouter();
+  const { saver } = useRcLive();
+  const state = useRcCell(row.id, field);
   const [editing, setEditing] = useState(false);
   const [val, setVal] = useState("");
-  const [pending, start] = useTransition();
   const skipBlur = useRef(false);
-  const text = rcText(row, field);
-  const lock = rcLock(row, field);
+  const text = state && state.status !== "error" ? String(state.value ?? "") : rcText(row, field);
+  // Số tiền phí vừa gõ (chưa lưu xong) thì cũng cho nhập số HĐ luôn
+  const feeState = useRcCell(row.id, field.startsWith("feeref:") ? `fee:${field.slice(7)}` : "");
+  const lock = feeState && feeState.status !== "error" && feeState.value ? rcLock({ ...row, fees: { ...row.fees, [field.slice(7)]: row.fees[field.slice(7)] ?? { amount: 1, ref: "" } } }, field) : rcLock(row, field);
   if (!editable || lock)
     return (
       <div className="truncate" title={text || lock || undefined}>
         {text}
       </div>
     );
-  function commit(after?: () => void) {
-    if (val.trim() === text) {
-      setEditing(false);
-      return after?.();
-    }
-    start(async () => {
-      const res = await saveRevenueCost([{ shipmentId: row.id, code: row.code, field, value: val.trim() || null }]);
-      const err = !res.ok ? res.error : res.data?.results.find((x) => !x.ok)?.error;
-      if (err) return void toast.error(`${row.code}: ${err}`);
-      toast.success(`${row.code}: đã lưu số hóa đơn`);
-      setEditing(false);
-      after?.();
-      router.refresh();
-    });
+  function commit() {
+    if (val.trim() !== text) saver.set({ shipmentId: row.id, code: row.code, field, value: val.trim() || null });
+    setEditing(false);
   }
   if (editing)
     return (
@@ -443,26 +452,21 @@ function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editab
         autoFocus
         aria-label={`Số hóa đơn chuyến ${row.code}`}
         value={val}
-        disabled={pending}
         maxLength={100}
         placeholder="Ví dụ: 0001234"
         onFocus={(e) => e.target.select()}
         onChange={(e) => setVal(e.target.value)}
         onBlur={() => {
           if (skipBlur.current) return void (skipBlur.current = false);
-          if (!pending) commit();
+          commit();
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
+          if (e.key === "Enter" || e.key === "Tab") {
             e.preventDefault();
             skipBlur.current = true;
-            const td = e.currentTarget.closest("td");
-            commit(() => {
-              const tr = td?.parentElement;
-              const idx = tr && td ? Array.from(tr.children).indexOf(td) : -1;
-              const next = tr?.nextElementSibling?.children[idx] as HTMLElement | undefined;
-              setTimeout(() => next?.querySelector<HTMLButtonElement>("[data-rc-cell]")?.click(), 0);
-            });
+            const t = e.currentTarget;
+            commit();
+            move(t, e.key === "Enter" ? "down" : "right");
           } else if (e.key === "Escape") {
             skipBlur.current = true;
             setEditing(false);
@@ -475,17 +479,63 @@ function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editab
     <button
       type="button"
       data-rc-cell
-      disabled={pending}
-      title={text ? `${text} (bấm để sửa)` : `Bấm để nhập số hóa đơn, chuyến ${row.code}`}
+      title={state?.status === "error" ? `Chưa lưu được "${state.value ?? ""}": ${state.error}. Bấm để gõ lại` : text ? `${text} (bấm để sửa)` : `Bấm để nhập số hóa đơn, chuyến ${row.code}`}
       onClick={() => {
         skipBlur.current = false;
+        saver.clearError(row.id, field);
         setVal(text);
         setEditing(true);
       }}
-      className="flex h-7 w-full min-w-0 items-center rounded border border-dashed border-transparent px-1 hover:border-muted-foreground/50 hover:bg-background"
+      className={cn("relative flex h-7 w-full min-w-0 items-center rounded border border-dashed px-1 hover:border-muted-foreground/50 hover:bg-background", cellTone(state))}
     >
-      {pending ? <Loader2 className="size-3 animate-spin" /> : <span className={cn("truncate", !text && "text-xs text-muted-foreground")}>{text || "Nhập"}</span>}
+      <SavingDot state={state} />
+      <span className={cn("truncate", !text && "text-xs text-muted-foreground")}>{text || "Nhập"}</span>
     </button>
+  );
+}
+
+/** Dòng trạng thái trên thanh công cụ: Đang lưu… / Đã lưu hết / n ô chưa lưu được */
+function SaveStatus() {
+  const { pending, errors } = useRcStatus();
+  if (errors) return <span className="text-xs font-medium text-destructive">{formatNumber(errors)} ô chưa lưu được (tô đỏ)</span>;
+  if (pending)
+    return (
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+        <Loader2 className="size-3 animate-spin" /> Đang lưu {formatNumber(pending)} ô…
+      </span>
+    );
+  return null;
+}
+
+/** Thẻ tổng đầu trang: tính lại ngay theo số vừa gõ */
+export function RevenueCostKpis({ missingAll, totalAll }: { missingAll: number; totalAll: number }) {
+  const { rows, original } = useRcLive();
+  const sum = (k: "revenue" | "cost" | "expPending" | "passThrough" | "profit") => rows.reduce((a, r) => a + r[k], 0);
+  const miss = (r: RcRow) => Number(!r.hasRevenue || !r.hasCost);
+  const missing = missingAll + rows.reduce((a, r) => a + miss(r), 0) - original.reduce((a, r) => a + miss(r), 0);
+  return (
+    <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-5">
+      <Kpi label="Doanh thu" value={formatVND(sum("revenue"))} note={`${rows.length} chuyến đang xem`} className="text-emerald-700 dark:text-emerald-400" />
+      <Kpi
+        label="Chi phí"
+        value={formatVND(sum("cost"))}
+        note={sum("expPending") ? `Thêm ${formatVND(sum("expPending"))} chờ duyệt` : "Chi phí chuyến đã duyệt + 3PL + bốc xếp"}
+        className="text-orange-700 dark:text-orange-400"
+      />
+      <Kpi label="Lời / lỗ" value={formatVND(sum("profit"))} note="Chưa trừ chi phí xe chia về" className={sum("profit") < 0 ? "text-destructive" : "text-primary"} />
+      <Kpi label="Chi hộ thu khách" value={formatVND(sum("passThrough"))} note="Không tính lời/lỗ" />
+      <Kpi label="Chuyến chưa nhập đủ" value={`${missing} / ${totalAll}`} note="Thiếu doanh thu hoặc chi phí" className={missing ? "text-amber-700 dark:text-amber-400" : undefined} />
+    </div>
+  );
+}
+
+function Kpi({ label, value, note, className }: { label: string; value: string; note: string; className?: string }) {
+  return (
+    <div className="rounded-lg border bg-card px-3 py-2">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`text-lg font-bold tabular-nums ${className ?? ""}`}>{value}</div>
+      <div className="truncate text-[11px] text-muted-foreground">{note}</div>
+    </div>
   );
 }
 
