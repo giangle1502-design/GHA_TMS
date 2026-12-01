@@ -193,3 +193,22 @@ async function shipmentExtras(supabase: SupabaseClient, ids: string[]) {
     return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id").in("id", p));
   }
 }
+
+/**
+ * Tính lại vài dòng sau khi gõ trên bảng (chỉ các chuyến vừa sửa + chuyến ghép cùng xe), để bảng cập nhật
+ * Tổng cước, Doanh thu, Lời / lỗ… mà không phải tải lại cả trang (hàng nghìn chuyến).
+ */
+export async function loadRevenueCostRows(supabase: SupabaseClient, shipmentIds: string[]): Promise<RcRow[]> {
+  const ids = [...new Set(shipmentIds)];
+  if (!ids.length) return [];
+  const base = await collect<ShipmentListRow>(ids, (p) => supabase.from("shipment_list").select("*").in("id", p));
+  const groupIds = [...new Set(base.map((r) => r.load_group_id).filter((x): x is string => Boolean(x)))];
+  const list = [...base];
+  if (groupIds.length) {
+    const have = new Set(base.map((r) => r.id));
+    const more = await collect<ShipmentListRow>(groupIds, (p) => supabase.from("shipment_list").select("*").in("load_group_id", p).neq("status", "cancelled"));
+    for (const m of more) if (!have.has(m.id)) list.push(m);
+  }
+  const { rows } = await loadRevenueCost(supabase, list, { canView3pl: true });
+  return rows;
+}

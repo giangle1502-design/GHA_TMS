@@ -3,7 +3,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
-import type { RcChange, RcChangeResult, RcField } from "@/lib/finance/revenue-cost-types";
+import { loadRevenueCostRows } from "@/lib/finance/revenue-cost";
+import type { RcChange, RcChangeResult, RcField, RcRow } from "@/lib/finance/revenue-cost-types";
 
 const MAX = 100_000_000_000;
 const changeSchema = z.object({
@@ -24,8 +25,15 @@ const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
  * Ghi các ô của màn hình "Nhập doanh thu và chi phí" (gõ trên bảng hoặc nhập lại từ file Excel đã sửa).
  * Mỗi chuyến: đơn giá / % dầu → chuyến; phí thu khách → set_shipment_fees; cước, chi hộ, chi phí khác 3PL → set_shipment_carrier_costs
  * (giữ nguyên các dòng khác, bốc xếp, nhà xe, số HĐ). Lỗi ở chuyến nào chỉ bỏ chuyến đó, các chuyến khác vẫn ghi.
+ *
+ * opts.rows (gõ trên bảng): trả về các dòng vừa sửa đã tính lại, KHÔNG revalidatePath. revalidatePath trong server action
+ * làm Next dựng lại cả trang hiện tại (đọc lại toàn bộ chuyến trong khoảng ngày) rồi mới trả lời, đó là chỗ chậm khi gõ từng ô.
+ * Các trang khác luôn render động nên mở ra vẫn thấy số mới.
  */
-export async function saveRevenueCost(input: RcChange[]): Promise<ActionResult<{ results: RcChangeResult[]; saved: number }>> {
+export async function saveRevenueCost(
+  input: RcChange[],
+  opts: { rows?: boolean } = {},
+): Promise<ActionResult<{ results: RcChangeResult[]; saved: number; rows?: RcRow[] }>> {
   return runAction(async () => {
     const me = await requirePermission("shipments.update", "dispatch.update", "receivables.create");
     const p = batchSchema.safeParse(input);
@@ -50,10 +58,19 @@ export async function saveRevenueCost(input: RcChange[]): Promise<ActionResult<{
         }
       }),
     );
+    const saved = results.filter((r) => r.ok).length;
+    if (opts.rows) {
+      let rows: RcRow[] | undefined;
+      try {
+        rows = await loadRevenueCostRows(supabase, [...by.keys()]);
+      } catch {
+        rows = undefined; // đã ghi xong; chỉ không tính lại được dòng → trình duyệt tự tải lại trang
+      }
+      return { results, saved, rows };
+    }
     revalidatePath("/bao-cao/nhap-thu-chi");
     revalidatePath("/chuyen-xe");
     revalidatePath("/thue-ngoai");
-    const saved = results.filter((r) => r.ok).length;
     return { results, saved };
   });
 }

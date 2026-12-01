@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { requirePagePermission } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
-import { formatDate, formatVND } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 import { loadTableView } from "@/lib/entities/server";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters } from "@/lib/shipments-query";
@@ -13,7 +13,8 @@ import { CompactDensity } from "@/components/layout/compact-density";
 import { Card, CardContent } from "@/components/ui/card";
 import { TabLink } from "@/components/dispatch/tab-link";
 import { ShipmentFilterBar } from "@/app/(app)/chuyen-xe/filter-bar";
-import { RevenueCostGrid } from "./revenue-cost-grid";
+import { RevenueCostGrid, RevenueCostKpis } from "./revenue-cost-grid";
+import { RcLiveProvider } from "./rc-live";
 
 export const metadata: Metadata = { title: "Nhập doanh thu và chi phí" };
 
@@ -69,7 +70,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   }
   const { rows: all, feeCols } = await loadRevenueCost(supabase, list, { canView3pl: true });
   const rows = all.filter(MATCH[loc]);
-  const sum = (k: "revenue" | "cost" | "expPending" | "passThrough" | "profit") => rows.reduce((a, r) => a + r[k], 0);
   const missing = all.filter((r) => !r.hasRevenue || !r.hasCost).length;
 
   const href = (k: string) => {
@@ -85,19 +85,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const canEdit = has("shipments.update") || has("dispatch.update") || has("receivables.create");
 
   return (
-    <>
+    <RcLiveProvider rows={rows}>
       <CompactDensity />
       <PageHeader
         title="Nhập doanh thu và chi phí"
-        description={`Chuyến nhận hàng ${rangeText}, mỗi mã chuyến một dòng (xe ghép một giá). Bấm vào ô để gõ số (Enter lưu và xuống dòng, Esc thôi). Xuất Excel, sửa trong Excel rồi Nhập Excel để cập nhật ngược lại, có bước kiểm tra trước khi ghi.`}
+        description={`Chuyến nhận hàng ${rangeText}, mỗi mã chuyến một dòng (xe ghép một giá). Bấm vào ô để gõ số (Enter xong và xuống dòng, Tab sang phải, Esc thôi): số hiện ngay, hệ thống tự lưu ngầm phía sau, ô nào lưu hỏng sẽ tô đỏ. Xuất Excel, sửa trong Excel rồi Nhập Excel để cập nhật ngược lại, có bước kiểm tra trước khi ghi.`}
       />
-      <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-5">
-        <Kpi label="Doanh thu" value={formatVND(sum("revenue"))} note={`${rows.length} chuyến đang xem`} className="text-emerald-700 dark:text-emerald-400" />
-        <Kpi label="Chi phí" value={formatVND(sum("cost"))} note={sum("expPending") ? `Thêm ${formatVND(sum("expPending"))} chờ duyệt` : "Chi phí chuyến đã duyệt + 3PL + bốc xếp"} className="text-orange-700 dark:text-orange-400" />
-        <Kpi label="Lời / lỗ" value={formatVND(sum("profit"))} note="Chưa trừ chi phí xe chia về" className={sum("profit") < 0 ? "text-destructive" : "text-primary"} />
-        <Kpi label="Chi hộ thu khách" value={formatVND(sum("passThrough"))} note="Không tính lời/lỗ" />
-        <Kpi label="Chuyến chưa nhập đủ" value={`${missing} / ${all.length}`} note="Thiếu doanh thu hoặc chi phí" className={missing ? "text-amber-700 dark:text-amber-400" : undefined} />
-      </div>
+      <RevenueCostKpis missingAll={missing} totalAll={all.length} />
 
       <ShipmentFilterBar filters={{ ...f, tt: "" }} carriers={carriers} carrierName={plName} basePath="/bao-cao/nhap-thu-chi" keep={{ loc }} />
 
@@ -121,7 +115,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
         </CardContent>
         {list.length >= MAX_ROWS ? <p className="border-b bg-amber-50 px-4 py-2 text-xs dark:bg-amber-950">Chỉ hiển thị {MAX_ROWS} chuyến đầu tiên. Thu hẹp khoảng ngày hoặc thêm điều kiện lọc.</p> : null}
         <RevenueCostGrid
-          rows={rows}
           feeCols={feeCols}
           view={view}
           canEdit={canEdit}
@@ -129,16 +122,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
           emptyText={loc ? "Không có chuyến nào trong mục này." : `Chưa có chuyến nào nhận hàng ${rangeText}.`}
         />
       </Card>
-    </>
-  );
-}
-
-function Kpi({ label, value, note, className }: { label: string; value: string; note: string; className?: string }) {
-  return (
-    <div className="rounded-lg border bg-card px-3 py-2">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className={`text-lg font-bold tabular-nums ${className ?? ""}`}>{value}</div>
-      <div className="truncate text-[11px] text-muted-foreground">{note}</div>
-    </div>
+    </RcLiveProvider>
   );
 }
