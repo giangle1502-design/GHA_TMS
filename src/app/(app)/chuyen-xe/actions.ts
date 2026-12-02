@@ -20,7 +20,10 @@ const EDITABLE = {
   surcharge_amount: z.number().min(0, "Phụ phí không được âm").max(100_000_000_000),
   fuel_support_rate: z.number().min(0).max(100, "Tỷ lệ hỗ trợ dầu từ 0 đến 100").nullable(),
   notes: z.string().trim().max(1000).nullable(),
+  trip_order: z.number().int().min(1, "Thứ tự chuyến từ 1 đến 99").max(99, "Thứ tự chuyến từ 1 đến 99").nullable(),
 } as const;
+/** Trường không phải giá: sửa được cả khi chuyến đã lập công nợ */
+const NON_PRICE: EditableField[] = ["notes", "trip_order"];
 export type EditableField = keyof typeof EDITABLE;
 
 export async function updateShipmentField(
@@ -39,7 +42,7 @@ export async function updateShipmentField(
     if (curErr) throw curErr;
     if (!cur) throw new ActionError("Không tìm thấy chuyến.");
     if (field !== "notes" && LOCKED_STATUSES.includes(cur.status)) throw new ActionError("Chuyến đã hủy, không sửa được giá.");
-    if (field !== "notes" && cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá (hủy phiếu công nợ trước).");
+    if (!NON_PRICE.includes(field) && cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá (hủy phiếu công nợ trước).");
     const patch: Record<string, unknown> = { [field]: parsed.data };
     // Nhập tỷ lệ hỗ trợ dầu cho chuyến chưa có cơ sở tính: mặc định tính trên doanh thu cước
     if (field === "fuel_support_rate") {

@@ -390,7 +390,7 @@ export function ShipmentInputCell({
   className,
 }: {
   r: ShipmentListRow;
-  field: "unit_price" | "fuel_support_rate" | "notes";
+  field: "unit_price" | "fuel_support_rate" | "notes" | "quantity" | "trip_order";
   label: string;
   display: ReactNode;
   editable: boolean;
@@ -413,7 +413,7 @@ export function ShipmentInputCell({
     let value: number | string | null;
     if (isText) value = v || null;
     else if (!v) {
-      if (field !== "fuel_support_rate") return void toast.error(`${r.shipment_code}: ${label} không được để trống.`);
+      if (field !== "fuel_support_rate" && field !== "trip_order") return void toast.error(`${r.shipment_code}: ${label} không được để trống.`);
       value = null;
     } else {
       const n = parseNumberVN(v, field === "unit_price");
