@@ -783,6 +783,18 @@ export async function setShipment3plDriver(input: z.input<typeof driver3plSchema
   }, "Đã lưu tài xế 3PL.");
 }
 
+/** Số xe đã đăng ký / đã chạy của nhà xe 3PL (để gợi ý ở ô Số xe trên Điều phối, Quản lý chuyến) */
+export async function carrierPlates(input: { supplierId: string }): Promise<ActionResult<string[]>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    if (!uuid.safeParse(input.supplierId).success) return [];
+    const supabase = await createClient();
+    const { data, error } = await supabase.from("vehicles").select("plate_number").eq("supplier_id", input.supplierId).is("archived_at", null).order("plate_number").limit(200);
+    if (error) throw error;
+    return [...new Set((data ?? []).map((v) => String(v.plate_number ?? "")).filter(Boolean))];
+  });
+}
+
 /** Khách thanh toán mặc định trong hồ sơ khách hàng, để tự điền vào đơn hàng */
 export async function customerDefaultPayer(customerId: string): Promise<ActionResult<{ id: string; label: string } | null>> {
   return runAction(async () => {

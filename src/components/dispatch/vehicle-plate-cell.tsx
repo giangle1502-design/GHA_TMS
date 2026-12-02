@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { searchReferences, type RefOption } from "@/lib/entities/actions";
 import { changeShipmentVehicle } from "@/app/(app)/dieu-phoi/quick-edit-actions";
-import { setShipment3plPlate } from "@/app/(app)/dieu-phoi/actions";
+import { carrierPlates, setShipment3plDriver, setShipment3plPlate } from "@/app/(app)/dieu-phoi/actions";
 import { compactUpper } from "@/lib/entities/record";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
@@ -156,9 +156,13 @@ export function VehiclePlateCell({
   );
 }
 
+/** Số xe của từng nhà xe 3PL trong phiên trình duyệt */
+const plateCache = new Map<string, string[]>();
+
 /**
- * Ô số xe của chuyến 3PL: bấm để gõ số xe nhà xe 3PL cấp, Enter hoặc bấm ra ngoài để lưu, Esc để bỏ.
- * Giữ nhà xe và tài xế 3PL đang ghi; để trống = bỏ số xe (chuyến về Nháp, vẫn giữ nhà xe).
+ * Ô số xe của chuyến 3PL: bấm để chọn trong số xe nhà xe 3PL đã đăng ký / đã chạy, hoặc gõ số xe mới rồi Enter.
+ * Chưa có số xe: chọn "Tài xế 3PL <nhà xe>" để giao chuyến cho nhà xe (GHA nhận thay được), số xe bổ sung sau.
+ * Giữ nhà xe và tài xế 3PL đang ghi; "Bỏ số xe" = chuyến về Nháp, vẫn giữ nhà xe.
  */
 function Plate3plInput({
   r,
@@ -175,62 +179,138 @@ function Plate3plInput({
   after?: React.ReactNode;
   onSaved: (plate: string) => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  const [plates, setPlates] = useState<string[] | null>(null);
+  const [loading, startLoading] = useTransition();
   const [pending, start] = useTransition();
   const router = useRouter();
+  const supplierId = r.carrier_supplier_id ?? "";
+  const repName = `Tài xế 3PL ${r.carrier_name ?? ""}`.trim();
 
-  function save() {
-    const next = compactUpper(text);
-    setEditing(false);
-    if (next === (plate ?? "")) return;
+  function load() {
+    const hit = plateCache.get(supplierId);
+    if (hit) setPlates(hit);
+    startLoading(async () => {
+      const res = await carrierPlates({ supplierId });
+      if (res.ok) {
+        const list = res.data ?? [];
+        plateCache.set(supplierId, list);
+        setPlates(list);
+      }
+    });
+  }
+
+  function savePlate(raw: string) {
+    const next = compactUpper(raw);
+    setOpen(false);
+    if (next === compactUpper(plate ?? "")) return;
     if (next && next.length < 4) return void toast.error("Số xe chưa đúng (ví dụ 61K31295).");
     start(async () => {
       const res = await setShipment3plPlate({ shipmentId: r.id, plate: next });
       if (!res.ok) return void toast.error(res.error);
+      plateCache.delete(supplierId);
       onSaved(next);
       toast.success(`${r.shipment_code}: ${next ? `đã lưu số xe ${next} (3PL ${r.carrier_name ?? ""})` : "đã bỏ số xe, giữ nhà xe 3PL"}.`);
       router.refresh();
     });
   }
 
-  if (editing)
-    return (
-      <input
-        autoFocus
-        aria-label={`Số xe 3PL chuyến ${r.shipment_code}`}
-        value={text}
-        maxLength={20}
-        onChange={(e) => setText(e.target.value.toUpperCase())}
-        onFocus={(e) => e.currentTarget.select()}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            save();
-          }
-          if (e.key === "Escape") setEditing(false);
-        }}
-        className="h-7 w-28 min-w-0 rounded border border-ring bg-background px-1.5 text-sm outline-none"
-        placeholder="61K31295"
-      />
-    );
+  function saveRep() {
+    setOpen(false);
+    start(async () => {
+      const res = await setShipment3plDriver({ shipmentId: r.id, driverName: repName });
+      if (!res.ok) return void toast.error(res.error);
+      toast.success(`${r.shipment_code}: đã giao cho ${repName}, số xe bổ sung sau.`);
+      router.refresh();
+    });
+  }
+
+  const term = compactUpper(text);
+  const shownPlates = (plates ?? []).filter((p) => !term || compactUpper(p).includes(term));
+  const canAddTyped = term.length >= 4 && !(plates ?? []).some((p) => compactUpper(p) === term);
+
   return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() => {
-        setText(plate ?? "");
-        setEditing(true);
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setText("");
+          load();
+        }
       }}
-      title={`Bấm để ${plate ? "sửa" : "nhập"} số xe 3PL cho chuyến ${r.shipment_code}`}
-      className={cn(
-        "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded border border-dashed border-transparent px-1 text-left whitespace-nowrap hover:border-muted-foreground/50 hover:bg-background",
-        className,
-      )}
     >
-      {pending ? <Loader2 className="size-3.5 animate-spin" /> : plate ? <span className="font-medium">{plate}</span> : <span className="text-muted-foreground">{empty || "Nhập số xe"}</span>}
-      {after}
-    </button>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          disabled={pending}
+          title={`Bấm để chọn số xe 3PL cho chuyến ${r.shipment_code}`}
+          className={cn(
+            "group/plate inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded border border-dashed border-transparent px-1 text-left whitespace-nowrap hover:border-muted-foreground/50 hover:bg-background",
+            className,
+          )}
+        >
+          {pending ? <Loader2 className="size-3.5 animate-spin" /> : plate ? <span className="font-medium">{plate}</span> : <span className="text-muted-foreground">{empty || "Chọn số xe"}</span>}
+          {after}
+          <ChevronDown className="size-3 shrink-0 opacity-0 group-hover/plate:opacity-60" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-0">
+        <div className="border-b p-2">
+          <Input
+            autoFocus
+            placeholder="Gõ số xe để tìm hoặc thêm…"
+            value={text}
+            maxLength={20}
+            onChange={(e) => setText(e.target.value.toUpperCase())}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && term) {
+                e.preventDefault();
+                savePlate(shownPlates.length === 1 && !canAddTyped ? shownPlates[0] : text);
+              }
+            }}
+            className="h-8"
+          />
+        </div>
+        <ul className="max-h-64 overflow-y-auto p-1 text-sm" role="listbox" aria-label={`Chọn số xe 3PL cho chuyến ${r.shipment_code}`}>
+          {canAddTyped ? (
+            <li>
+              <button type="button" onClick={() => savePlate(text)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left font-medium text-primary hover:bg-accent">
+                <Check className="size-4 shrink-0 opacity-0" /> Dùng số xe mới {term}
+              </button>
+            </li>
+          ) : null}
+          {loading && plates === null ? (
+            <li className="flex items-center gap-2 px-2 py-2 text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> Đang tải số xe…
+            </li>
+          ) : null}
+          {plates !== null && shownPlates.length === 0 && !canAddTyped ? (
+            <li className="px-2 py-2 text-muted-foreground">{term ? `Không có xe “${term}”. Gõ đủ số xe để thêm.` : `3PL ${r.carrier_name ?? ""} chưa có số xe nào.`}</li>
+          ) : null}
+          {shownPlates.map((p) => (
+            <li key={p}>
+              <button type="button" role="option" aria-selected={compactUpper(p) === compactUpper(plate ?? "")} onClick={() => savePlate(p)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
+                <Check className={cn("size-4 shrink-0", compactUpper(p) === compactUpper(plate ?? "") ? "opacity-100" : "opacity-0")} />
+                <span className="truncate">{p}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="border-t p-1">
+          {!plate && r.driver_name !== repName ? (
+            <button type="button" onClick={saveRep} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent" title="Chưa có số xe: giao chuyến cho nhà xe 3PL với tài xế đại diện, số xe bổ sung sau">
+              <Check className="size-4 shrink-0 opacity-0" /> Chưa có số xe: {repName}
+            </button>
+          ) : null}
+          {plate ? (
+            <button type="button" onClick={() => savePlate("")} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent">
+              <Check className="size-4 shrink-0 opacity-0" /> Bỏ số xe (giữ nhà xe 3PL)
+            </button>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
