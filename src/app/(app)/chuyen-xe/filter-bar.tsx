@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,6 +35,17 @@ export function ShipmentFilterBar({
     for (const [k, val] of Object.entries(keep ?? {})) if (val) q.set(k, val);
     router.push(`${basePath}?${q.toString()}`);
   }
+  // Đổi ngày là tự lọc (chờ 0.7 giây sau lần đổi cuối), khỏi quên bấm Lọc
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  const okDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number(d.slice(0, 4)) >= 2020;
+  function setDate(k: "tu" | "den", d: string) {
+    const next = { ...v, [k]: d };
+    setV(next);
+    if (timer.current) clearTimeout(timer.current);
+    if (okDate(next.tu) && okDate(next.den) && next.tu <= next.den) timer.current = setTimeout(() => apply(next), 700);
+  }
+  const dirty = (["tu", "den", "kh", "q"] as const).some((k) => (v[k] ?? "") !== (filters[k] ?? ""));
   function pickMonth(offset: number) {
     const next = { ...v, ...monthRangeYMD(todayVN(), offset) };
     setV(next);
@@ -56,13 +67,13 @@ export function ShipmentFilterBar({
         <Label htmlFor="f-tu" className="text-xs text-muted-foreground">
           Nhận hàng từ ngày
         </Label>
-        <Input id="f-tu" type="date" value={v.tu} onChange={(e) => setV({ ...v, tu: e.target.value })} />
+        <Input id="f-tu" type="date" value={v.tu} onChange={(e) => setDate("tu", e.target.value)} />
       </div>
       <div className="space-y-1">
         <Label htmlFor="f-den" className="text-xs text-muted-foreground">
           Đến ngày
         </Label>
-        <Input id="f-den" type="date" value={v.den} onChange={(e) => setV({ ...v, den: e.target.value })} />
+        <Input id="f-den" type="date" value={v.den} onChange={(e) => setDate("den", e.target.value)} />
       </div>
       <div className="space-y-1">
         <Label htmlFor="f-kh" className="text-xs text-muted-foreground">
@@ -94,7 +105,11 @@ export function ShipmentFilterBar({
         </Label>
         <Input id="f-q" value={v.q} onChange={(e) => setV({ ...v, q: e.target.value })} placeholder="Gõ để tìm…" />
       </div>
-      <Button type="submit" className="sm:col-span-2 lg:col-span-1">
+      <Button
+        type="submit"
+        className={dirty ? "animate-pulse ring-2 ring-amber-400 sm:col-span-2 lg:col-span-1" : "sm:col-span-2 lg:col-span-1"}
+        title={dirty ? "Điều kiện lọc đã đổi nhưng bảng chưa cập nhật: bấm Lọc để áp dụng" : undefined}
+      >
         <Search /> Lọc
       </Button>
       <div className={carriers ? "flex flex-wrap gap-1.5 sm:col-span-2 lg:col-span-6" : "flex flex-wrap gap-1.5 sm:col-span-2 lg:col-span-5"}>

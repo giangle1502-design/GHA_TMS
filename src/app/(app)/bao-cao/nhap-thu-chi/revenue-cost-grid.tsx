@@ -11,7 +11,7 @@ import { QuickFreightDialog } from "@/components/dispatch/quick-freight-dialog";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
-import { saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
+import { findRevenueCostRows, saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
 import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
@@ -592,6 +592,8 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
     const col = ws.getColumn(i + 1);
     col.width = Math.max(8, Math.min(60, Math.round(c.width / 7)));
     if (c.align === "right") col.numFmt = "#,##0.##";
+    // Ô số hóa đơn để dạng chữ: gõ 00006460 không bị Excel bỏ số 0 đầu
+    if (c.edit && isTextField(c.edit)) col.numFmt = "@";
   });
   for (const r of list) {
     const row = ws.addRow(
@@ -631,7 +633,8 @@ const normCont = (v: string) => v.toUpperCase().replace(/[\s\-._/]/g, "");
 const same = (a: number | null, b: number | null) => (a ?? 0) === (b ?? 0) || (a !== null && b !== null && Math.abs(a - b) < 0.005);
 
 /** Đọc file đã sửa, so với số đang có trên bảng: liệt kê thay đổi và dòng có vấn đề (chưa ghi gì) */
-async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Preview> {
+async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<Preview> {
+  let rows = current;
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(await file.arrayBuffer());
@@ -668,6 +671,23 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
   });
   if (!map.size) throw new Error("File không có cột nào nhập được (Đơn giá cước, % dầu, phí, Đơn giá 3PL…). Bật các cột đó ở nút Cột rồi xuất lại.");
 
+  // Tìm thêm các chuyến trong file mà bảng đang xem không có (khác khoảng ngày / bộ lọc) trong toàn bộ dữ liệu
+  const seen = new Set(rows.map((r) => fold(r.code)));
+  const wantCodes = new Set<string>();
+  const wantConts = new Set<string>();
+  for (let i = headRow + 1; i <= ws.rowCount; i++) {
+    const row = ws.getRow(i);
+    const code = codeCol ? String(row.getCell(codeCol).text ?? "").trim() : "";
+    const cont = contCol ? String(row.getCell(contCol).text ?? "").trim() : "";
+    if (code && !seen.has(fold(code))) wantCodes.add(code);
+    else if (!code && cont) wantConts.add(cont);
+  }
+  if (wantCodes.size || wantConts.size) {
+    const res = await findRevenueCostRows({ codes: [...wantCodes], conts: [...wantConts] });
+    if (!res.ok) throw new Error(res.error ?? "Không tìm được chuyến trong file");
+    const have = new Set(rows.map((r) => r.id));
+    rows = [...rows, ...(res.data ?? []).filter((r) => !have.has(r.id))];
+  }
   const byCode = new Map(rows.map((r) => [fold(r.code), r]));
   // Số cont → các dòng có cont đó (một cont có thể nằm ở nhiều chuyến: chuỗi vỏ, chạy nhiều lượt)
   const byCont = new Map<string, RcRow[]>();
@@ -695,7 +715,7 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
       r = found[0];
     }
     if (!r) {
-      problems.push({ line: i, code, text: "Không có trong bảng đang xem (đổi khoảng ngày / bộ lọc cho đúng rồi nhập lại)" });
+      problems.push({ line: i, code, text: "Không tìm thấy mã chuyến / số cont này trong hệ thống" });
       continue;
     }
     code = r.code;
@@ -707,6 +727,8 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
       if (isTextField(f)) {
         const before = rcText(r, f);
         if (cellText === before) continue;
+        // Excel tự bỏ số 0 đầu (00006460 → 6460): coi như không đổi
+        if (/^\d+$/.test(cellText) && /^0+\d+$/.test(before) && before.replace(/^0+/, "") === cellText.replace(/^0+/, "")) continue;
         if (cellText.length > 100) {
           problems.push({ line: i, code, text: `${c.label}: quá 100 ký tự` });
           continue;
