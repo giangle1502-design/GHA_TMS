@@ -706,6 +706,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     quickFields: ["name", "tax_code", "phone"],
     activeFilter: { col: "status", value: "active" },
     statusTabs: "status",
+    detailPath: "/khach-hang/{id}",
     archiveHint: "Khách hàng đã có đơn hàng, bảng giá hoặc công nợ thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
     fields: [
       code(true),
@@ -796,12 +797,16 @@ export const ENTITIES: Record<string, EntityDef> = {
     search: ["code", "name", "company_name", "full_address", "province"],
     defaultSort: { key: "code" },
     labelCols: ["name", "full_address"],
-    quickFields: ["name", "full_address", "contact_name", "phone", "google_maps_url"],
+    quickFields: ["name", "customer_id", "full_address", "billing_address", "contact_name", "phone", "google_maps_url"],
     activeFilter: { col: "status", value: "active" },
     archiveHint: "Địa điểm đã dùng trong chuyến, tuyến hoặc bảng giá thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
     fields: [
       code(true),
       { key: "name", label: "Tên địa điểm", type: "text", required: true, list: true, maxLength: 250 },
+      {
+        key: "customer_id", label: "Khách hàng", type: "reference", ref: "customers", list: true, filter: true,
+        help: "Điểm giao hàng của khách nào (một khách có nhiều điểm giao). Để trống nếu là điểm dùng chung: cảng, kho, depot. Tạo đơn chọn khách này thì các điểm giao của khách hiện lên đầu ô Điểm giao. Cần chạy SQL 9046.",
+      },
       { key: "company_name", label: "Tên công ty tại điểm", type: "text", list: true, maxLength: 250 },
       { key: "full_address", label: "Địa chỉ đầy đủ", type: "text", required: true, list: true, wide: true, maxLength: 500 },
       { key: "province", label: "Tỉnh/Thành", type: "text", list: true, maxLength: 100 },
@@ -2960,6 +2965,29 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "notes", label: "Ghi chú", type: "textarea", wide: true, list: true },
     ],
   },
+};
+
+// Điểm giao hàng của một khách hàng (GHA 9046): cùng bảng locations, gắn khách qua customer_id.
+// Hiện ở trang chi tiết khách hàng (/khach-hang/{id}); chuyến xe chọn điểm này thì app tài xế lấy địa chỉ + định vị của điểm.
+ENTITIES.customer_locations = {
+  ...ENTITIES.locations,
+  key: "customer_locations",
+  label: "Điểm giao hàng",
+  singular: "điểm giao",
+  parentKey: "customer_id",
+  hasExport: true,
+  quickFields: undefined,
+  fields: ENTITIES.locations.fields
+    .filter((f) => !["customer_id", "is_depot", "default_ticket_fee", "pay_zone_id"].includes(f.key))
+    .map((f) =>
+      f.key === "name"
+        ? { ...f, label: "Tên điểm giao", placeholder: "VD: Kho Bình Dương, Nhà máy Long An" }
+        : f.key === "billing_address" || f.key === "google_maps_url" || f.key === "full_address"
+          ? { ...f, list: true }
+          : f.key === "latitude" || f.key === "longitude"
+            ? { ...f, list: true }
+            : f,
+    ),
 };
 
 // Ô Điểm hạ rỗng: chỉ hiện depot; thêm mới từ ô này tự đánh dấu depot

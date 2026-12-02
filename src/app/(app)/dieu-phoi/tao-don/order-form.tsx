@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { ReferenceSelect } from "@/components/entities/reference-select";
+import { DELIVERY_PREFER, ReferenceSelect } from "@/components/entities/reference-select";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { VehicleDayConflict, type VehicleDayState } from "@/components/dispatch/vehicle-day-conflict";
 import { MonthTripHint } from "@/components/dispatch/month-trip-hint";
@@ -1051,7 +1051,14 @@ function ShipmentEditor({
             delivery_location_id: (
               <div className="space-y-1 lg:col-span-2">
                 <SysLabel s={sSys} k="delivery_location_id" htmlFor={id("delivery")} suffix=" *">Điểm giao</SysLabel>
-                <ReferenceSelect id={id("delivery")} refKey="locations" value={row.deliveryLocationId} onChange={(v) => routeChange({ deliveryLocationId: v, priceListId: "" })} />
+                <ReferenceSelect
+                  id={id("delivery")}
+                  refKey="locations"
+                  value={row.deliveryLocationId}
+                  onChange={(v) => routeChange({ deliveryLocationId: v, priceListId: "" })}
+                  prefer={customerId ? { ...DELIVERY_PREFER, value: customerId } : undefined}
+                  quickDefaults={customerId ? { customer_id: customerId } : undefined}
+                />
               </div>
             ),
             empty_return_location_id: (

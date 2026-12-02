@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { searchReferences, type RefOption } from "@/lib/entities/actions";
 import { ENTITIES } from "@/lib/entities/definitions";
-import { loadMeta } from "@/components/entities/reference-select";
+import { DELIVERY_PREFER, loadMeta } from "@/components/entities/reference-select";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
 import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
@@ -57,6 +57,8 @@ export function RefPickCell({
   onPick,
   title,
   hint,
+  prefer,
+  quickDefaults,
 }: {
   refKey: string;
   value: string | null | undefined;
@@ -68,6 +70,10 @@ export function RefPickCell({
   title: string;
   /** Ghi chú cuối danh sách chọn */
   hint?: string;
+  /** Đưa các dòng có cột = giá trị lên đầu (VD điểm giao của khách hàng của chuyến) */
+  prefer?: { col: string; value: string; label: string; otherLabel: string };
+  /** Giá trị điền sẵn khi bấm Thêm mới */
+  quickDefaults?: Record<string, unknown>;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -83,11 +89,11 @@ export function RefPickCell({
   const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
   function search(term: string) {
-    const key = `${refKey}|${term.trim().toLowerCase()}`;
+    const key = `${refKey}|${prefer?.value ?? ""}|${term.trim().toLowerCase()}`;
     const hit = cache.get(key);
     if (hit) setOptions(hit);
     startLoading(async () => {
-      const res = await searchReferences(refKey, term, value ? [value] : []);
+      const res = await searchReferences(refKey, term, value ? [value] : [], {}, prefer?.value ? prefer : undefined);
       if (res.ok) {
         const data = res.data ?? [];
         if (cache.size > 300) cache.clear();
@@ -140,8 +146,11 @@ export function RefPickCell({
               {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : ""}
             </li>
           ) : null}
-          {options.map((o) => (
+          {options.map((o, i) => (
             <li key={o.value}>
+              {o.group && o.group !== options[i - 1]?.group ? (
+                <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
+              ) : null}
               <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
                 <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
                 <span className="truncate">{o.label}</span>
@@ -181,7 +190,11 @@ export function RefPickCell({
           onOpenChange={setQuickOpen}
           canAddField={meta.access.configureFields}
           quick
-          initialValues={quickName ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: quickName } : undefined}
+          initialValues={
+            quickName || quickDefaults
+              ? { ...(quickDefaults ?? {}), ...(quickName ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: quickName } : {}) }
+              : undefined
+          }
           onSaved={(res) => {
             cache.clear();
             pick(res.id, res.label);
@@ -401,6 +414,8 @@ export function ShipmentRefCell({ r, field, display, editable }: { r: ShipmentLi
       allowClear={m.clear}
       pending={pending}
       hint={m.hint}
+      prefer={field === "delivery_location_id" && r.customer_id ? { ...DELIVERY_PREFER, value: r.customer_id } : undefined}
+      quickDefaults={field === "delivery_location_id" && r.customer_id ? { customer_id: r.customer_id } : undefined}
       title={`Bấm để đổi ${m.label.toLowerCase()} chuyến ${r.shipment_code}`}
       onPick={(id) => save({ field, value: id } as Omit<QuickEditInput, "shipmentId" | "version">)}
     />

@@ -78,6 +78,8 @@ export type EntityTableProps = {
   revalidate: string;
   /** Số bản ghi theo từng trạng thái cho dãy tab lọc (null nếu thực thể không có tab) */
   statusCounts?: { field: string; counts: Record<string, number> } | null;
+  /** Bảng con nằm trong trang chi tiết của bản ghi cha (VD điểm giao của một khách hàng): thêm mới tự gắn cha */
+  parentId?: string;
 };
 
 const ACTIONS_COL = "__actions";
@@ -487,7 +489,7 @@ export function EntityTable(props: EntityTableProps) {
           >
             <RotateCcw /> Mặc định
           </Button>
-          {access.export ? (
+          {access.export && !props.parentId ? (
             <ExportButton
               entityKey={entityKey}
               params={{ q: props.q, sort: props.sort, dir: props.dir, filters: props.filters, adv: props.adv, from: searchParams.get("tu") ?? undefined, to: searchParams.get("den") ?? undefined }}
@@ -649,6 +651,7 @@ export function EntityTable(props: EntityTableProps) {
           open={formOpen}
           onOpenChange={setFormOpen}
           record={editing}
+          parentId={props.parentId}
           refLabels={refLabels}
           revalidate={props.revalidate}
           onSaved={() => router.refresh()}
