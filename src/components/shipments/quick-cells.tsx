@@ -9,6 +9,7 @@ import { searchReferences, type RefOption } from "@/lib/entities/actions";
 import { ENTITIES } from "@/lib/entities/definitions";
 import { DELIVERY_PREFER, loadMeta } from "@/components/entities/reference-select";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
+import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
 import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
 import { updateShipmentCustom, updateShipmentField } from "@/app/(app)/chuyen-xe/actions";
@@ -85,6 +86,24 @@ export function RefPickCell({
   const [meta, setMeta] = useState<Awaited<ReturnType<typeof loadMeta>>>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickName, setQuickName] = useState("");
+  const router = useRouter();
+  // Nút Sửa / Xóa cạnh từng mục (quy tắc của LE: mục tạo sai sửa/xóa ngay tại chỗ)
+  const itemActs = useRefItemActions({
+    refKey,
+    meta,
+    beforeOpen: () => setOpen(false),
+    onEdited: (id, newLabel) => {
+      cache.clear();
+      setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
+      // Mục đang chọn đổi tên: tải lại bảng để hiện tên mới
+      if (id === (value ?? "")) router.refresh();
+    },
+    onRemoved: (id) => {
+      cache.clear();
+      setOptions((xs) => xs.filter((o) => o.value !== id));
+      if (id === (value ?? "") && allowClear) onPick("", "");
+    },
+  });
   if (!editable) return <div className="truncate">{display}</div>;
   const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
@@ -115,7 +134,7 @@ export function RefPickCell({
         setOpen(next);
         if (next) {
           search(q);
-          if (entity?.quickFields && !meta) loadMeta(refKey).then(setMeta);
+          if (entity && !meta) loadMeta(refKey).then(setMeta);
         }
       }}
     >
@@ -151,10 +170,13 @@ export function RefPickCell({
               {o.group && o.group !== options[i - 1]?.group ? (
                 <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
               ) : null}
-              <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
-                <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
-                <span className="truncate">{o.label}</span>
-              </button>
+              <div className="group/opt flex items-center rounded hover:bg-accent">
+                <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} title={o.label} className="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left">
+                  <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
+                  <span className="truncate">{o.label}</span>
+                </button>
+                {itemActs.itemButtons(o)}
+              </div>
             </li>
           ))}
         </ul>
@@ -201,6 +223,7 @@ export function RefPickCell({
           }}
         />
       ) : null}
+      {itemActs.dialogs}
     </Popover>
   );
 }

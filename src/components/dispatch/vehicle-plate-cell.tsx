@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Check, ChevronDown, Loader2, Plus } from "lucide-react";
 import { loadMeta } from "@/components/entities/reference-select";
+import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
@@ -55,6 +56,21 @@ export function VehiclePlateCell({
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickName, setQuickName] = useState("");
   const shown = plate ? <span className="font-medium">{plate}</span> : <span className="text-muted-foreground">{empty}</span>;
+  // Nút Sửa / Xóa cạnh từng xe (quy tắc của LE: mục tạo sai sửa/xóa ngay tại chỗ)
+  const itemActs = useRefItemActions({
+    refKey: "vehicles_internal",
+    meta,
+    beforeOpen: () => setOpen(false),
+    onEdited: (id, label) => {
+      cache.clear();
+      setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label } : o)));
+      if (id === r.vehicle_id) router.refresh();
+    },
+    onRemoved: (id) => {
+      cache.clear();
+      setOptions((xs) => xs.filter((o) => o.value !== id));
+    },
+  });
 
   if (!editable || !CHANGEABLE.includes(r.status))
     return (
@@ -145,17 +161,18 @@ export function VehiclePlateCell({
           ) : null}
           {!loading && options.length === 0 ? <li className="px-2 py-2 text-muted-foreground">{q.trim() ? `Không có xe “${q.trim()}”.` : "Danh mục xe đang trống."}</li> : null}
           {options.map((o) => (
-            <li key={o.value}>
+            <li key={o.value} className="group/opt flex items-center rounded hover:bg-accent">
               <button
                 type="button"
                 role="option"
                 aria-selected={o.value === r.vehicle_id}
                 onClick={() => pick(o)}
-                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left"
               >
                 <Check className={cn("size-4 shrink-0", o.value === r.vehicle_id ? "opacity-100" : "opacity-0")} />
                 <span className="truncate">{o.label}</span>
               </button>
+              {itemActs.itemButtons(o)}
             </li>
           ))}
         </ul>
@@ -191,6 +208,7 @@ export function VehiclePlateCell({
           }}
         />
       ) : null}
+      {itemActs.dialogs}
     </Popover>
   );
 }

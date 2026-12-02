@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { Check, ChevronsUpDown, Loader2, Plus, X } from "lucide-react";
+import { Check, ChevronsUpDown, Loader2, Pencil, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -9,6 +9,7 @@ import { getEntityMeta, searchReferences, type RefOption } from "@/lib/entities/
 import type { CustomFieldRow } from "@/lib/entities/types";
 import type { EntityAccess } from "@/lib/entities/access";
 import { EntityFormDialog } from "./entity-form-dialog";
+import { useRefItemActions } from "./ref-item-actions";
 
 /** Ô Điểm giao: các điểm giao của khách hàng đang chọn đứng đầu danh sách (GHA 9046) */
 export const DELIVERY_PREFER = { col: "customer_id", label: "Điểm giao của khách hàng", otherLabel: "Địa điểm khác" };
@@ -100,8 +101,9 @@ export function ReferenceSelect({
   }, [value, label, refKey]);
 
   useEffect(() => {
-    if (allowQuickCreate && entity?.quickFields && !disabled) loadMeta(refKey).then(setMeta);
-  }, [allowQuickCreate, entity, disabled, refKey]);
+    // Quyền thêm / sửa / xóa ngay trong ô chọn
+    if (entity && !disabled) loadMeta(refKey).then(setMeta);
+  }, [entity, disabled, refKey]);
 
   function search(term: string) {
     // Hiện ngay kết quả đã tìm trước đó (trong phiên), rồi cập nhật lại từ máy chủ
@@ -140,6 +142,25 @@ export function ReferenceSelect({
   }
 
   const canQuick = allowQuickCreate && entity?.quickFields && meta?.access.create;
+  // Nút Sửa / Xóa cạnh từng mục (quy tắc của LE: mục tạo sai sửa/xóa ngay tại chỗ)
+  const itemActs = useRefItemActions({
+    refKey,
+    meta: allowQuickCreate ? meta : null,
+    beforeOpen: () => setOpen(false),
+    onEdited: (id, newLabel) => {
+      refCache.clear();
+      setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
+      if (id === value) {
+        setLabel(newLabel);
+        onChange(id, newLabel);
+      }
+    },
+    onRemoved: (id) => {
+      refCache.clear();
+      setOptions((xs) => xs.filter((o) => o.value !== id));
+      if (id === value) pick(null);
+    },
+  });
 
   return (
     <div className="flex gap-1">
@@ -185,17 +206,20 @@ export function ReferenceSelect({
                 {o.group && o.group !== options[i - 1]?.group ? (
                   <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
                 ) : null}
+                <div className={cn("group/opt flex items-start rounded hover:bg-accent", o.value === value && "bg-accent/60")}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={o.value === value}
                   onClick={() => pick(o)}
                   title={o.label}
-                  className={cn("flex w-full items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-accent", o.value === value && "bg-accent/60")}
+                  className="flex min-w-0 flex-1 items-start gap-2 rounded px-2 py-1.5 text-left"
                 >
                   <Check className={cn("mt-0.5 size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
                   <OptionLabel label={o.label} />
                 </button>
+                {itemActs.itemButtons(o)}
+                </div>
               </li>
             ))}
           </ul>
@@ -215,6 +239,17 @@ export function ReferenceSelect({
           ) : null}
         </PopoverContent>
       </Popover>
+      {value && !disabled && itemActs.canEdit ? (
+        <button
+          type="button"
+          onClick={() => itemActs.openEdit({ value, label })}
+          className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-card text-muted-foreground hover:text-foreground"
+          aria-label={`Sửa ${entity?.singular ?? ""} đang chọn`}
+          title={`Sửa ${entity?.singular ?? ""} đang chọn`}
+        >
+          <Pencil className="size-4" />
+        </button>
+      ) : null}
       {value && !disabled ? (
         <button
           type="button"
@@ -253,6 +288,7 @@ export function ReferenceSelect({
           onSaved={(res) => pick({ value: res.id, label: res.label })}
         />
       ) : null}
+      {itemActs.dialogs}
     </div>
   );
 }
