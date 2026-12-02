@@ -8,7 +8,7 @@ import { uploadWithTicket } from "@/lib/driver-link/upload";
 import { acceptTrip, changeVehicle, completeTrip, requestUploadTicket, startTrip } from "./actions";
 import { PhotoPicker, type PickedFile } from "./photo-picker";
 import type { DriverAppSettings } from "@/lib/driver-link/settings";
-import { ExpenseLinesEditor, lineError, newLine, submitLines, type ExpenseCategory, type ExpenseLine } from "./expense-forms";
+import { ChiHoNotice, ExpenseLinesEditor, chiHoError, lineError, newLine, submitLines, type ChiHo, type ExpenseCategory, type ExpenseLine } from "./expense-forms";
 import { ContainerFields, ContainerOrigin, containerError, containerForm, submitContainer, type ContainerForm, type ContainerInfo } from "./container-card";
 
 export function AcceptButton({ shipmentId, code }: { shipmentId: string; code: string }) {
@@ -111,6 +111,7 @@ export function CompleteButton({
   settings,
   podPhotoRequired,
   container = null,
+  chiHo = null,
 }: {
   shipmentId: string;
   code: string;
@@ -121,6 +122,8 @@ export function CompleteButton({
   podPhotoRequired: boolean;
   /** Chuyến chở container (không phải 3PL): hỏi Đã trả rỗng / Giữ vỏ và 4 ô trả rỗng, cược cont */
   container?: ContainerInfo | null;
+  /** Chi hộ của chuyến (9047): cảnh báo nhập phí chi hộ đúng mã chuyến */
+  chiHo?: ChiHo | null;
 }) {
   const photos = settings.photos_enabled;
   // Đơn không yêu cầu chụp chứng từ: bỏ qua bước chụp ảnh giao hàng
@@ -138,6 +141,7 @@ export function CompleteButton({
   const [expenseMode, setExpenseMode] = useState<"has" | "none" | null>(settings.expense_enabled && settings.expense_sheet_photo ? "has" : null);
   const [sheets, setSheets] = useState<PickedFile[]>([]);
   const [lines, setLines] = useState<ExpenseLine[]>(() => [newLine()]);
+  const [chiHoOk, setChiHoOk] = useState(false);
   // Chuyến đã lưu hoàn thành nhưng còn khoản chi phí chưa gửi được: bấm lại chỉ gửi chi phí
   const [completed, setCompleted] = useState(false);
   // Đã gửi xong (hoàn thành + chi phí): chuyển sang màn hình "đã hoàn thành" có nút Tìm chuyến khác
@@ -163,6 +167,8 @@ export function CompleteButton({
       if (askExpense && !sheetMode && expenseMode === "has") {
         const bad = lines.map((l, i) => lineError(l, categories, lines.length > 1 ? i + 1 : null, photos)).find(Boolean);
         if (bad) return setError(bad);
+        const wrong = chiHoError(lines, chiHo, chiHoOk, code);
+        if (wrong) return setError(wrong);
       }
       if (!completed) {
         // Không có ảnh (đã tắt chụp ảnh hoặc không bắt buộc): không xin vé tải ảnh
@@ -250,6 +256,7 @@ export function CompleteButton({
                 : "Chọn kết quả giao hàng rồi bấm gửi."}
             </DialogDescription>
           </DialogHeader>
+          {askExpense ? <ChiHoNotice code={code} chiHo={chiHo} sheet={sheetMode} /> : null}
           {completed ? (
             <p className="rounded-lg bg-success/10 p-3 text-sm">Đã lưu hoàn thành chuyến. Gửi nốt các khoản chi phí bên dưới.</p>
           ) : (
@@ -326,7 +333,7 @@ export function CompleteButton({
           {expenseMode === "has" && sheetMode && !completed ? (
             <PhotoPicker value={sheets} onChange={setSheets} label="Chụp phiếu chi phí" kinds={[{ value: "receipt", label: "Phiếu chi phí" }]} />
           ) : null}
-          {expenseMode === "has" && askExpense && !sheetMode ? <ExpenseLinesEditor lines={lines} onChange={setLines} categories={categories} photos={photos} /> : null}
+          {expenseMode === "has" && askExpense && !sheetMode ? <ExpenseLinesEditor lines={lines} onChange={setLines} categories={categories} photos={photos} chiHo={chiHo} code={code} confirmed={chiHoOk} onConfirm={setChiHoOk} /> : null}
           <ErrorText error={error} />
           <button
             type="button"
