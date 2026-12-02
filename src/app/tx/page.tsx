@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clock, FileText, MapPin, Navigation, Phone, Receipt, Truck } from "lucide-react";
+import { AlertTriangle, Clock, FileText, MapPin, Navigation, Phone, Receipt, Truck } from "lucide-react";
 import { anonClient, driverLinkToken } from "@/lib/driver-link/server";
 import { formatDate, formatDateTime, formatNumber, formatVND } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
@@ -7,7 +7,7 @@ import { pickDriverView } from "@/lib/driver-view";
 import { parseDriverAppSettings, type DriverAppSettings } from "@/lib/driver-link/settings";
 import { PlateForm } from "./plate-form";
 import { AcceptButton, ChangeVehicleButton, CompleteButton, FindNextButton, StartButton } from "./trip-actions";
-import { AddExpenseButton, AddSheetButton, type ExpenseCategory } from "./expense-forms";
+import { AddExpenseButton, AddSheetButton, type ChiHo, type ExpenseCategory } from "./expense-forms";
 import { ContainerCard, type ContainerInfo } from "./container-card";
 import { formatContainerNo } from "@/lib/container-no";
 import { directionsUrl } from "@/lib/maps-link";
@@ -84,6 +84,9 @@ type Trip = {
   offroute_return_phone?: string | null;
   offroute_return_maps_url?: string | null;
   offroute_return_gate_instructions?: string | null;
+  /** Đơn có tick "Có chi hộ" + số chi hộ tài xế đã nhập (9047) */
+  pass_through?: boolean;
+  pass_through_entered?: number;
 };
 type PlaceExtras = Pick<
   Trip,
@@ -120,7 +123,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   const me = token ? ((await supabase.rpc("driver_link_me", { p_token: token })).data as { plate: string; driver_name: string | null } | null) : null;
   if (!me) return <PlateForm />;
 
-  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes] = await Promise.all([
+  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes, ptRes] = await Promise.all([
     supabase.rpc("driver_link_trips", { p_token: token }),
     supabase.rpc("driver_link_categories", { p_token: token }),
     supabase.rpc("driver_app_settings"),
@@ -128,7 +131,12 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     supabase.rpc("driver_link_containers", { p_token: token }),
     supabase.rpc("driver_link_goods", { p_token: token }),
     supabase.rpc("driver_link_place_extras", { p_token: token }),
+    supabase.rpc("driver_link_pass_through", { p_token: token }),
   ]);
+  // Chuyến có tick "Có chi hộ" + loại chi phí chi hộ (CSDL chưa nâng cấp 9047 thì không cảnh báo)
+  const pt = (ptRes.data ?? null) as { trips?: { shipment_id: string; entered: number }[]; categories?: string[] } | null;
+  const ptTrips = new Map((pt?.trips ?? []).map((x) => [x.shipment_id, Number(x.entered ?? 0)]));
+  const ptCategories = pt?.categories ?? [];
   // Đơn ghép xe + liên hệ điểm hạ rỗng (CSDL chưa nâng cấp 9044 thì như trước)
   const extras = new Map(((extraRes.data ?? []) as PlaceExtras[]).map((x) => [x.shipment_id, x]));
   // Hình thức giao + hàng hóa (CSDL chưa nâng cấp 9021 thì không hiện)
@@ -146,8 +154,15 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     delivery_method: goods.get(t.shipment_id)?.delivery_method ?? null,
     goods: goods.get(t.shipment_id)?.items ?? [],
     ...(extras.get(t.shipment_id) ?? {}),
+    pass_through: ptTrips.has(t.shipment_id),
+    pass_through_entered: ptTrips.get(t.shipment_id) ?? 0,
     shipment_id: t.shipment_id,
   }));
+  /** Chi hộ khi nhập chi phí cho chuyến t: chuyến có tick không, các mã chuyến khác đang có chi hộ */
+  const chiHoFor = (t: Trip): ChiHo | null =>
+    pt ? { required: !!t.pass_through, categoryIds: ptCategories, otherCodes: trips.filter((o) => o.pass_through && o.shipment_id !== t.shipment_id).map((o) => o.shipment_code) } : null;
+  // Chuyến có chi hộ đã xong mà tài xế chưa nhập phí chi hộ: nhắc ở đầu trang, ghi rõ mã chuyến
+  const ptMissing = trips.filter((t) => t.pass_through && !t.outsourced && t.status === "driver_completed" && !chiHoEntered(t));
   const settings = parseDriverAppSettings(cfg.data);
   const categories = ((fin.data as { categories?: ExpenseCategory[] } | null)?.categories ?? []) as ExpenseCategory[];
 
@@ -171,8 +186,18 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
         <ChangeVehicleButton />
       </div>
 
+      {settings.expense_enabled && ptMissing.length ? (
+        <div data-chi-ho-missing role="alert" className="flex gap-2 rounded-2xl border-2 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
+          <div>
+            <b>Chuyến có phí chi hộ, chưa nhập:</b> <span className="font-mono font-semibold">{ptMissing.map((t) => t.shipment_code).join(", ")}</span>
+            <div>Mở đúng thẻ chuyến có mã trên rồi bấm {settings.expense_sheet_photo ? "\"Gửi thêm phiếu chi phí\"" : "\"Bổ sung chi phí\""}.</div>
+          </div>
+        </div>
+      ) : null}
+
       {shown ? (
-        <TripCard t={shown} categories={categories} settings={settings} group={groupMates(shown, trips)} />
+        <TripCard t={shown} categories={categories} settings={settings} group={groupMates(shown, trips)} chiHo={chiHoFor(shown)} />
       ) : (
         <div data-no-trip className="rounded-2xl border bg-card p-8 text-center font-medium text-muted-foreground">
           Chưa có chuyến, chờ điều phối sắp xếp
@@ -185,11 +210,46 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
           <summary className="cursor-pointer text-sm font-medium">Chuyến đã xong gần đây ({recentDone.length}){settings.expense_enabled ? ": xem, bổ sung chi phí" : ""}</summary>
           <div className="mt-3 space-y-3">
             {recentDone.map((t) => (
-              <TripCard key={t.shipment_id} t={t} categories={categories} settings={settings} group={groupMates(t, trips)} />
+              <TripCard key={t.shipment_id} t={t} categories={categories} settings={settings} group={groupMates(t, trips)} chiHo={chiHoFor(t)} />
             ))}
           </div>
         </details>
       ) : null}
+    </div>
+  );
+}
+
+/** Tài xế đã nhập chi hộ cho chuyến: khoản chi phí loại chi hộ, hoặc phí hạ rỗng / cược cont trên thẻ cont */
+function chiHoEntered(t: Trip): boolean {
+  return Number(t.pass_through_entered ?? 0) > 0 || Number(t.container?.empty_amount ?? 0) > 0 || Number(t.container?.deposit_amount ?? 0) > 0;
+}
+
+/** Cảnh báo nổi bật trên thẻ chuyến có tick "Có chi hộ" (cả đơn ghép chung xe) */
+function ChiHoBanner({ t, group }: { t: Trip; group: Trip[] }) {
+  const codes = [t, ...group].filter((x) => x.pass_through).map((x) => x.shipment_code);
+  if (!codes.length || t.outsourced) return null;
+  const mine = !!t.pass_through;
+  const entered = Number(t.pass_through_entered ?? 0);
+  return (
+    <div data-chi-ho-banner className="mt-3 flex gap-2 rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+      <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
+      <div className="min-w-0">
+        <div className="text-base font-bold uppercase">Có phí chi hộ</div>
+        {mine ? (
+          <div>
+            Phí nâng, hạ, cược cont… của chuyến này nhập vào đúng mã <b className="font-mono">{t.shipment_code}</b>, không nhập sang chuyến khác.
+          </div>
+        ) : (
+          <div>
+            Phí chi hộ thuộc mã <b className="font-mono">{codes.join(", ")}</b> (đơn ghép chung xe): nhập ở thẻ chuyến mã đó, không nhập vào {t.shipment_code}.
+          </div>
+        )}
+        {mine && t.completed_at ? (
+          <div data-chi-ho-state className="mt-1 font-semibold">
+            {entered > 0 ? `Đã nhập chi hộ: ${formatVND(entered)}` : chiHoEntered(t) ? "Đã nhập phí hạ rỗng / cược cont" : "Chưa nhập phí chi hộ"}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -250,7 +310,7 @@ function TripStops({ t, group }: { t: Trip; group: Trip[] }) {
   );
 }
 
-function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories: ExpenseCategory[]; settings: DriverAppSettings; group?: Trip[] }) {
+function TripCard({ t, categories, settings, group = [], chiHo = null }: { t: Trip; categories: ExpenseCategory[]; settings: DriverAppSettings; group?: Trip[]; chiHo?: ChiHo | null }) {
   const st = STATUS[t.status] ?? { label: t.status, variant: "secondary" as const };
   return (
     <div data-trip={t.shipment_code} className={`rounded-2xl border-2 bg-card p-4 shadow-sm ${t.status === "assigned" ? "border-warning" : "border-transparent"}`}>
@@ -263,8 +323,17 @@ function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories
           {t.trip_rank ? <div className="text-sm font-semibold text-primary">Chuyến thứ {t.trip_rank} trong ngày</div> : null}
           <div className="text-sm text-muted-foreground">Tài xế: {t.driver_name}</div>
         </div>
-        <Badge variant={st.variant}>{st.label}</Badge>
+        <div className="flex flex-col items-end gap-1">
+          <Badge variant={st.variant}>{st.label}</Badge>
+          {t.pass_through && !t.outsourced ? (
+            <Badge data-chi-ho-badge variant="warning" className="border-amber-500 font-bold">
+              Có chi hộ
+            </Badge>
+          ) : null}
+        </div>
       </div>
+
+      <ChiHoBanner t={t} group={group} />
 
       <div className="mt-3 flex items-center gap-2 rounded-xl bg-muted px-3 py-2 text-sm">
         <Clock className="size-4 shrink-0 text-primary" />
@@ -346,6 +415,7 @@ function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories
             settings={settings}
             podPhotoRequired={t.pod_photo_required ?? true}
             container={t.container}
+            chiHo={chiHo}
           />
         </>
       ) : t.completed_at ? (
@@ -371,9 +441,9 @@ function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories
           )}
           {t.status === "driver_completed" && !t.outsourced && settings.expense_enabled ? (
             settings.expense_sheet_photo ? (
-              <AddSheetButton shipmentId={t.shipment_id} code={t.shipment_code} />
+              <AddSheetButton shipmentId={t.shipment_id} code={t.shipment_code} chiHo={chiHo} />
             ) : (
-              <AddExpenseButton shipmentId={t.shipment_id} code={t.shipment_code} categories={categories} photos={settings.photos_enabled} />
+              <AddExpenseButton shipmentId={t.shipment_id} code={t.shipment_code} categories={categories} photos={settings.photos_enabled} chiHo={chiHo} />
             )
           ) : null}
         </>
