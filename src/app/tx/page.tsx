@@ -10,6 +10,7 @@ import { AcceptButton, ChangeVehicleButton, CompleteButton, FindNextButton, Star
 import { AddExpenseButton, AddSheetButton, type ExpenseCategory } from "./expense-forms";
 import { ContainerCard, type ContainerInfo } from "./container-card";
 import { formatContainerNo } from "@/lib/container-no";
+import { directionsUrl } from "@/lib/maps-link";
 
 export const dynamic = "force-dynamic";
 
@@ -383,7 +384,8 @@ function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories
 
 function Place(p: Stop) {
   const tel = p.phone ? p.phone.replace(/[^0-9+]/g, "") : "";
-  const mapsUrl = p.maps ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address || p.name)}`;
+  // Link chỉ đường chuẩn của Google, không cần đăng nhập (không mở thẳng link lưu: có thể là My Maps đòi email)
+  const mapsUrl = directionsUrl(p);
   const warn = p.tone === "warn";
   return (
     <div data-stop={p.label} className="mt-3 flex gap-3">
