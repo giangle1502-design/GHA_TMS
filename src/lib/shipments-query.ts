@@ -44,7 +44,7 @@ export function parseShipmentFilters(raw: SP, extraAdv: AdvField[] = []): Shipme
 
 /** Áp bộ lọc lên truy vấn view shipment_list */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { status?: boolean } = {}) {
+export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { status?: boolean; qIds?: string[] } = {}) {
   let q = query.gte("pickup_at", startOfDayVN(f.tu)).lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)));
   if (f.kh) q = q.eq("customer_id", f.kh);
   // Nhà xe 3PL (cột carrier_supplier_id của view, SQL 9018; người không xem được 3PL luôn thấy trống)
@@ -52,7 +52,10 @@ export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { sta
   else if (f.pl === "noi-bo") q = q.is("carrier_supplier_id", null);
   else if (f.pl) q = q.eq("carrier_supplier_id", f.pl);
   if (f.q) {
-    q = q.or(["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`).join(","));
+    const ors = ["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`);
+    // Chuyến khớp thêm theo cột không có trong view (ví dụ Số cont), tìm sẵn ở bảng shipments
+    if (opts.qIds?.length) ors.push(`id.in.(${opts.qIds.join(",")})`);
+    q = q.or(ors.join(","));
   }
   if (f.adv.length) {
     const all = [...SHIPMENT_ADV_FIELDS, ...(f.extraAdv ?? [])];
@@ -129,4 +132,19 @@ export async function advRefLabels(supabase: SupabaseClient, adv: string[], all:
   });
   const labels = await resolveRefLabels(supabase, fields, conds.map((c) => ({ [c.field]: c.value })));
   return Object.assign({}, ...Object.values(labels)) as Record<string, string>;
+}
+
+/** Id chuyến có Số cont (shipments.container_no) chứa từ khóa, trong khoảng ngày nhận hàng; để ô Tìm kiếm tìm được theo số cont */
+export async function shipmentIdsByContainer(supabase: SupabaseClient, f: ShipmentFilters): Promise<string[]> {
+  const term = f.q.replace(/[\s\-._/]/g, "");
+  if (f.q.length < 3) return [];
+  const { data, error } = await supabase
+    .from("shipments")
+    .select("id")
+    .gte("pickup_at", startOfDayVN(f.tu))
+    .lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)))
+    .or([...new Set([f.q, term])].filter(Boolean).map((t) => `container_no.ilike.*${t}*`).join(","))
+    .limit(300);
+  if (error) return [];
+  return (data ?? []).map((r: { id: string }) => r.id);
 }

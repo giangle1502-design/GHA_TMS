@@ -127,6 +127,15 @@ export function RevenueCostGrid({
       { key: "customer", label: "Khách hàng", width: 170, value: (r) => r.customer },
       { key: "route", label: "Tuyến đường", width: 240, value: (r) => r.route },
       { key: "plate", label: "Số xe", width: 100, value: (r) => r.plate },
+      {
+        key: "container_no",
+        label: "Số cont",
+        width: 125,
+        hint: "Số cont của chuyến (sửa ở Điều phối / Quản lý chuyến). File Excel nhập lại khớp theo Mã chuyến; dòng không có Mã chuyến thì khớp theo Số cont",
+        value: (r) => r.containerNo,
+        render: (r) => <span className="font-mono text-xs">{r.containerNo}</span>,
+      },
+      { key: "empty_return", label: "Điểm hạ rỗng", width: 160, hint: "Nơi trả rỗng / hạ cont, để đối chiếu phí hạ", value: (r) => r.emptyReturn },
       { key: "driver", label: "Tài xế", width: 140, value: (r) => r.driver, defaultHidden: true },
       { key: "carrier", label: "Nhà xe 3PL", width: 150, value: (r) => r.carrier || (r.is3pl ? "(chưa chọn)" : "") },
       {
@@ -226,6 +235,8 @@ export function RevenueCostGrid({
   async function onExport(visible: ReportColumn<RcRow>[], list: RcRow[]) {
     const cols = (visible as Col[]).filter((c) => c.key !== "actions");
     if (!cols.some((c) => c.key === "code")) cols.unshift(columns.find((c) => c.key === "code")!);
+    // Luôn kèm Số cont ngay sau Mã chuyến để biết dòng nào là cont nào khi nhập phí hạ / trả rỗng
+    if (!cols.some((c) => c.key === "container_no")) cols.splice(cols.findIndex((c) => c.key === "code") + 1, 0, columns.find((c) => c.key === "container_no")!);
     await exportXlsx(exportName, cols, list);
   }
 
@@ -250,7 +261,7 @@ export function RevenueCostGrid({
         view={view}
         getRowId={(r) => r.id}
         defaultPinned={["pickup_at", "code"]}
-        searchPlaceholder="Tìm mã chuyến, khách, số xe…"
+        searchPlaceholder="Tìm mã chuyến, số cont, khách, số xe…"
         emptyText={emptyText}
         onExport={onExport}
         toolbar={
@@ -552,7 +563,7 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
   const ws = wb.addWorksheet("Doanh thu chi phi");
   ws.addRow([name.title]).font = { bold: true, size: 13 };
   ws.addRow([
-    "Chỉ sửa số ở các cột tô vàng có dấu ✎ rồi lưu file, vào màn hình Nhập doanh thu và chi phí bấm Nhập Excel. Giữ nguyên cột Mã chuyến và dòng tiêu đề. Xóa trống ô = bỏ khoản đó.",
+    "Chỉ sửa số ở các cột tô vàng có dấu ✎ rồi lưu file, vào màn hình Nhập doanh thu và chi phí bấm Nhập Excel. Giữ nguyên cột Mã chuyến, Số cont và dòng tiêu đề (dòng không có Mã chuyến sẽ khớp theo Số cont). Xóa trống ô = bỏ khoản đó.",
   ]).font = { italic: true, color: { argb: "FF7F6000" } };
   ws.addRow([]);
   const border = { top: { style: "thin" as const }, bottom: { style: "thin" as const }, left: { style: "thin" as const }, right: { style: "thin" as const } };
@@ -604,6 +615,7 @@ function cellNumber(v: unknown, percent: boolean): number | null | "bad" {
   const n = parseNumberVN(String(v), !percent);
   return n === null ? null : Number.isNaN(n) || n < 0 ? "bad" : n;
 }
+const normCont = (v: string) => v.toUpperCase().replace(/[\s\-._/]/g, "");
 const same = (a: number | null, b: number | null) => (a ?? 0) === (b ?? 0) || (a !== null && b !== null && Math.abs(a - b) < 0.005);
 
 /** Đọc file đã sửa, so với số đang có trên bảng: liệt kê thay đổi và dòng có vấn đề (chưa ghi gì) */
@@ -616,6 +628,7 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
   // Tìm dòng tiêu đề có cột "Mã chuyến" trong 15 dòng đầu
   let headRow = 0;
   let codeCol = 0;
+  let contCol = 0;
   const byLabel = new Map(editable.map((c) => [fold(c.label), c]));
   const map = new Map<number, Col>();
   for (let i = 1; i <= Math.min(15, ws.rowCount) && !headRow; i++) {
@@ -626,7 +639,17 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
       }
     });
   }
-  if (!headRow) throw new Error('Không thấy cột "Mã chuyến". Dùng file xuất từ nút Xuất Excel của màn hình này.');
+  // Không có cột Mã chuyến thì dùng cột Số cont
+  for (let i = 1; i <= Math.min(15, ws.rowCount) && (!headRow || !contCol); i++) {
+    if (headRow && i !== headRow) continue;
+    ws.getRow(i).eachCell((cell, ci) => {
+      if (fold(String(cell.value ?? "")) === "so cont") {
+        headRow = i;
+        contCol = ci;
+      }
+    });
+  }
+  if (!headRow) throw new Error('Không thấy cột "Mã chuyến" hoặc "Số cont". Dùng file xuất từ nút Xuất Excel của màn hình này.');
   ws.getRow(headRow).eachCell((cell, ci) => {
     const c = byLabel.get(fold(String(cell.value ?? "")));
     if (c) map.set(ci, c);
@@ -634,19 +657,36 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
   if (!map.size) throw new Error("File không có cột nào nhập được (Đơn giá cước, % dầu, phí, Đơn giá 3PL…). Bật các cột đó ở nút Cột rồi xuất lại.");
 
   const byCode = new Map(rows.map((r) => [fold(r.code), r]));
+  // Số cont → các dòng có cont đó (một cont có thể nằm ở nhiều chuyến: chuỗi vỏ, chạy nhiều lượt)
+  const byCont = new Map<string, RcRow[]>();
+  for (const r of rows)
+    for (const c of r.containerNo.split(",").map((x) => normCont(x)).filter(Boolean)) byCont.set(c, [...(byCont.get(c) ?? []), r]);
   const changes: PreviewChange[] = [];
   const problems: Preview["problems"] = [];
   let count = 0;
   for (let i = headRow + 1; i <= ws.rowCount; i++) {
     const row = ws.getRow(i);
-    const code = String(row.getCell(codeCol).value ?? "").trim();
-    if (!code) continue;
+    const codeText = codeCol ? String(row.getCell(codeCol).text ?? "").trim() : "";
+    const contText = contCol ? String(row.getCell(contCol).text ?? "").trim() : "";
+    if (!codeText && !contText) continue;
     count++;
-    const r = byCode.get(fold(code));
+    let r = codeText ? byCode.get(fold(codeText)) : undefined;
+    let code = codeText;
+    if (!r && !codeText && contText) {
+      // Dòng chỉ có Số cont: khớp khi cont đó chỉ thuộc đúng 1 chuyến đang xem
+      const found = byCont.get(normCont(contText)) ?? [];
+      code = contText;
+      if (found.length > 1) {
+        problems.push({ line: i, code, text: `Số cont có ở ${found.length} chuyến (${found.map((x) => x.code).join(", ")}): ghi thêm Mã chuyến cho dòng này` });
+        continue;
+      }
+      r = found[0];
+    }
     if (!r) {
       problems.push({ line: i, code, text: "Không có trong bảng đang xem (đổi khoảng ngày / bộ lọc cho đúng rồi nhập lại)" });
       continue;
     }
+    code = r.code;
     // Cột số trước, cột số hóa đơn sau (số HĐ của phí vừa thêm trong cùng file vẫn ghi được)
     const added = new Set<string>();
     for (const [ci, c] of [...map].sort((a, b) => Number(isTextField(a[1].edit!)) - Number(isTextField(b[1].edit!)))) {

@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { formatDate } from "@/lib/format";
 import { loadTableView } from "@/lib/entities/server";
 import type { ShipmentListRow } from "@/lib/shipments";
-import { applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters } from "@/lib/shipments-query";
+import { applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentIdsByContainer } from "@/lib/shipments-query";
 import { loadRevenueCost } from "@/lib/finance/revenue-cost";
 import type { RcRow } from "@/lib/finance/revenue-cost-types";
 import { PageHeader } from "@/components/layout/page-header";
@@ -48,9 +48,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const f = parseShipmentFilters(raw);
   const loc = TABS.some((t) => t.key === one(raw.loc)) ? (one(raw.loc) as string) : "";
   const supabase = await createClient();
+  // Ô tìm kiếm tìm được cả theo Số cont (không có trong view shipment_list)
+  const qIds = f.q ? await shipmentIdsByContainer(supabase, f) : [];
 
   const [listRes, view, carriers, plName] = await Promise.all([
-    applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" })
+    applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" }, { qIds })
       .neq("status", "cancelled")
       .order("pickup_at")
       .order("shipment_code")

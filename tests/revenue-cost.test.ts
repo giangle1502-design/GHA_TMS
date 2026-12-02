@@ -11,6 +11,8 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   customer: "VAP",
   route: "A → B",
   plate: "61H",
+  containerNo: "TGHU1234567",
+  emptyReturn: "",
   driver: "",
   carrier: "",
   is3pl: false,

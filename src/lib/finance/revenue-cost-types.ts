@@ -39,6 +39,10 @@ export type RcRow = {
   customer: string;
   route: string;
   plate: string;
+  /** Số cont (shipments.container_no; xe ghép: gộp các cont, cách bằng dấu phẩy) */
+  containerNo: string;
+  /** Điểm hạ rỗng (trả rỗng) */
+  emptyReturn: string;
   driver: string;
   carrier: string;
   is3pl: boolean;
