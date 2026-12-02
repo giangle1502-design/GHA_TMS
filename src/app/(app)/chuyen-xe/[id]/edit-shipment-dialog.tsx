@@ -6,7 +6,7 @@ import { Loader2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
-import { ReferenceSelect } from "@/components/entities/reference-select";
+import { DELIVERY_PREFER, ReferenceSelect } from "@/components/entities/reference-select";
 import { updateShipmentCore } from "../actions";
 import { parseNumberVN } from "@/lib/entities/record";
 import type { ShipmentListRow } from "@/lib/shipments";
@@ -96,7 +96,15 @@ export function EditShipmentDialog({ s, compact }: { s: ShipmentListRow; compact
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="es-delivery">Điểm giao *</Label>
-              <ReferenceSelect id="es-delivery" refKey="locations" value={v.delivery.id} initialLabel={v.delivery.label} onChange={(id, label) => set({ delivery: { id, label } })} />
+              <ReferenceSelect
+                id="es-delivery"
+                refKey="locations"
+                value={v.delivery.id}
+                initialLabel={v.delivery.label}
+                onChange={(id, label) => set({ delivery: { id, label } })}
+                prefer={s.customer_id ? { ...DELIVERY_PREFER, value: s.customer_id } : undefined}
+                quickDefaults={s.customer_id ? { customer_id: s.customer_id } : undefined}
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="es-vtype">Loại xe</Label>

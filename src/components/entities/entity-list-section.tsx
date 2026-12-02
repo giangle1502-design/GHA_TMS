@@ -10,7 +10,18 @@ import { EntityTable } from "./entity-table";
 type SP = Record<string, string | string[] | undefined>;
 
 /** Danh sách một thực thể: đọc tham số URL, truy vấn qua RLS, hiển thị bảng dữ liệu cấu hình được */
-export async function EntityListSection({ entityKey, searchParams, revalidate }: { entityKey: string; searchParams: SP; revalidate: string }) {
+export async function EntityListSection({
+  entityKey,
+  searchParams,
+  revalidate,
+  parentId,
+}: {
+  entityKey: string;
+  searchParams: SP;
+  revalidate: string;
+  /** Bảng con trong trang chi tiết (thực thể có parentKey): chỉ hiện dòng của bản ghi cha này */
+  parentId?: string;
+}) {
   const me = await requireActiveUser();
   const entity = getEntity(entityKey);
   const access = entityAccess(entity, me.permissions);
@@ -22,6 +33,7 @@ export async function EntityListSection({ entityKey, searchParams, revalidate }:
   const customRows = visibleCustomRows(customAll, me.permissions);
   const params = parseListParams(searchParams);
   if (!params.size) params.size = view?.pageSize ?? 20;
+  if (parentId) params.parentId = parentId;
   const { rows, total, page, size, refLabels, fields } = await listRows(supabase, entity, customRows, params);
   const [filterOptions, statusCounts, advLabels] = await Promise.all([
     loadFilterOptions(supabase, fields),
@@ -49,6 +61,7 @@ export async function EntityListSection({ entityKey, searchParams, revalidate }:
       access={access}
       statusCounts={statusCounts}
       revalidate={revalidate}
+      parentId={parentId}
     />
   );
 }

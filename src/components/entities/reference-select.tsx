@@ -10,6 +10,9 @@ import type { CustomFieldRow } from "@/lib/entities/types";
 import type { EntityAccess } from "@/lib/entities/access";
 import { EntityFormDialog } from "./entity-form-dialog";
 
+/** Ô Điểm giao: các điểm giao của khách hàng đang chọn đứng đầu danh sách (GHA 9046) */
+export const DELIVERY_PREFER = { col: "customer_id", label: "Điểm giao của khách hàng", otherLabel: "Địa điểm khác" };
+
 type Meta = { customRows: CustomFieldRow[]; access: EntityAccess };
 const metaCache = new Map<string, Promise<Meta | null>>();
 /** Quyền + trường bổ sung của danh mục (để mở hộp Thêm mới), nhớ trong phiên */
@@ -52,6 +55,7 @@ export function ReferenceSelect({
   allowQuickCreate = true,
   where,
   quickDefaults,
+  prefer,
 }: {
   id?: string;
   refKey: string;
@@ -65,6 +69,8 @@ export function ReferenceSelect({
   where?: Record<string, string>;
   /** Giá trị điền sẵn khi bấm Thêm mới */
   quickDefaults?: Record<string, unknown>;
+  /** Đưa các dòng có cột = giá trị lên đầu danh sách (VD điểm giao của khách hàng đang chọn) */
+  prefer?: { col: string; value: string; label: string; otherLabel: string };
 }) {
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
@@ -99,11 +105,11 @@ export function ReferenceSelect({
 
   function search(term: string) {
     // Hiện ngay kết quả đã tìm trước đó (trong phiên), rồi cập nhật lại từ máy chủ
-    const key = `${refKey}|${JSON.stringify(where ?? {})}|${term.trim().toLowerCase()}|${value}`;
+    const key = `${refKey}|${JSON.stringify(where ?? {})}|${prefer?.value ?? ""}|${term.trim().toLowerCase()}|${value}`;
     const hit = refCache.get(key);
     if (hit) setOptions(hit);
     startLoading(async () => {
-      const r = await searchReferences(refKey, term, value ? [value] : [], where ?? {});
+      const r = await searchReferences(refKey, term, value ? [value] : [], where ?? {}, prefer?.value ? prefer : undefined);
       if (r.ok) {
         const data = r.data ?? [];
         if (refCache.size > 300) refCache.clear();
@@ -174,8 +180,11 @@ export function ReferenceSelect({
                 {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : allowQuickCreate && entity?.quickFields ? " Bạn chưa có quyền thêm mới, nhờ quản trị viên tạo trong danh mục." : ""}
               </li>
             ) : null}
-            {options.map((o) => (
+            {options.map((o, i) => (
               <li key={o.value}>
+                {o.group && o.group !== options[i - 1]?.group ? (
+                  <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
+                ) : null}
                 <button
                   type="button"
                   role="option"

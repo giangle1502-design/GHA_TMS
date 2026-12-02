@@ -143,7 +143,8 @@ export async function deleteRecord(entityKey: string, id: string, revalidate?: s
   }, "Đã xóa.");
 }
 
-export type RefOption = { value: string; label: string };
+/** group: nhóm hiển thị trong danh sách chọn (VD "Điểm giao của khách" đứng đầu) */
+export type RefOption = { value: string; label: string; group?: string };
 
 /** Tìm bản ghi để chọn trong ô tham chiếu (qua RLS của người dùng) */
 export async function searchReferences(
@@ -152,38 +153,57 @@ export async function searchReferences(
   includeIds: string[] = [],
   /** Lọc thêm theo cột tham chiếu / lựa chọn của danh mục (ví dụ chỉ xe của một nhà xe 3PL) */
   where: Record<string, string> = {},
+  /** Đưa các dòng có cột = giá trị lên đầu, gắn nhãn nhóm (VD điểm giao của khách hàng đang chọn); vẫn hiện các dòng khác */
+  prefer?: { col: string; value: string; label: string; otherLabel: string },
 ): Promise<ActionResult<RefOption[]>> {
   return runAction(async () => {
     const entity = entityOr404(refKey);
     await requirePermission();
     const supabase = await createClient();
     const cols = ["id", ...entity.labelCols].join(",");
-    let query = supabase.from(entity.table).select(cols);
-    for (const [k, v] of Object.entries(where ?? {})) {
-      const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
-      if (!f || typeof v !== "string" || !v) continue;
-      if (f.type === "reference" && !isUuid(v)) continue;
-      query = query.eq(k, v);
-    }
-    for (const [k, v] of Object.entries(entity.fixed ?? {})) query = query.eq(k, v);
-    for (const [k, v] of Object.entries(entity.refExclude ?? {})) query = query.neq(k, v);
-    for (const c of entity.refNull ?? []) query = query.is(c, null);
-    if (entity.activeFilter) query = query.eq(entity.activeFilter.col, entity.activeFilter.value);
-    const term = sanitizeSearch(q ?? "");
-    const searchCols = entity.search.length ? entity.search : entity.labelCols;
-    const termOr = term ? searchCols.map((c) => `${c}.ilike.*${term}*`).join(",") : "";
-    if (entity.refOr && termOr) query = query.or(`and(or(${entity.refOr}),or(${termOr}))`);
-    else if (entity.refOr) query = query.or(entity.refOr);
-    else if (termOr) query = query.or(termOr);
-    const { data, error } = await query.order(entity.labelCols[0]).limit(30);
-    if (error) throw error;
-    const rows = (data ?? []) as unknown as Record<string, unknown>[];
-    const ids = includeIds.filter(isUuid).filter((id) => !rows.some((r) => r.id === id));
+    const preferField =
+      prefer && typeof prefer.value === "string" && isUuid(prefer.value)
+        ? entity.fields.find((x) => x.key === prefer.col && !x.custom && x.type === "reference")
+        : undefined;
+    const build = () => {
+      let query = supabase.from(entity.table).select(cols);
+      for (const [k, v] of Object.entries(where ?? {})) {
+        const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
+        if (!f || typeof v !== "string" || !v) continue;
+        if (f.type === "reference" && !isUuid(v)) continue;
+        query = query.eq(k, v);
+      }
+      for (const [k, v] of Object.entries(entity.fixed ?? {})) query = query.eq(k, v);
+      for (const [k, v] of Object.entries(entity.refExclude ?? {})) query = query.neq(k, v);
+      for (const c of entity.refNull ?? []) query = query.is(c, null);
+      if (entity.activeFilter) query = query.eq(entity.activeFilter.col, entity.activeFilter.value);
+      const term = sanitizeSearch(q ?? "");
+      const searchCols = entity.search.length ? entity.search : entity.labelCols;
+      const termOr = term ? searchCols.map((c) => `${c}.ilike.*${term}*`).join(",") : "";
+      if (entity.refOr && termOr) query = query.or(`and(or(${entity.refOr}),or(${termOr}))`);
+      else if (entity.refOr) query = query.or(entity.refOr);
+      else if (termOr) query = query.or(termOr);
+      return query;
+    };
+    const [main, pref] = await Promise.all([
+      build().order(entity.labelCols[0]).limit(30),
+      preferField && prefer ? build().eq(prefer.col, prefer.value).order(entity.labelCols[0]).limit(50) : null,
+    ]);
+    if (main.error) throw main.error;
+    // Cột chưa có (chưa chạy SQL) thì bỏ qua phần ưu tiên, ô chọn vẫn chạy như cũ
+    const preferRows = pref && !pref.error ? ((pref.data ?? []) as unknown as Record<string, unknown>[]) : [];
+    const preferIds = new Set(preferRows.map((r) => String(r.id)));
+    const rows = ((main.data ?? []) as unknown as Record<string, unknown>[]).filter((r) => !preferIds.has(String(r.id)));
+    const ids = includeIds.filter(isUuid).filter((id) => !rows.some((r) => r.id === id) && !preferIds.has(id));
     if (ids.length) {
       const { data: extra } = await supabase.from(entity.table).select(cols).in("id", ids);
       rows.unshift(...((extra ?? []) as unknown as Record<string, unknown>[]));
     }
-    return rows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r) }));
+    const grouped = preferRows.length > 0 && prefer;
+    return [
+      ...preferRows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r), ...(grouped ? { group: prefer.label } : {}) })),
+      ...rows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r), ...(grouped ? { group: prefer.otherLabel } : {}) })),
+    ];
   });
 }
 
