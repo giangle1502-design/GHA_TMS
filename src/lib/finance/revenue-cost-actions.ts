@@ -4,16 +4,18 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadRevenueCostRows } from "@/lib/finance/revenue-cost";
+import { coreKey, matchKey } from "@/lib/paste-orders";
 import { isTextField, type RcChange, type RcChangeResult, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 
 const MAX = 100_000_000_000;
 const changeSchema = z.object({
   shipmentId: z.uuid(),
   code: z.string().max(200),
-  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|c3inv|c3passref|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
-  value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|c3inv|c3passref|cont|emptyret|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(300, "Tối đa 300 ký tự")]).nullable(),
 }).refine((c) => (isTextField(c.field as RcField) ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
-const batchSchema = z.array(changeSchema).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
+const changeSchemaLen = changeSchema.refine((c) => c.field === "emptyret" || typeof c.value !== "string" || c.value.trim().length <= 100, { message: "Số hóa đơn / số cont tối đa 100 ký tự" });
+const batchSchema = z.array(changeSchemaLen).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
 
 type Sb = Awaited<ReturnType<typeof createClient>>;
 type Ch = z.infer<typeof changeSchema> & { field: RcField };
@@ -92,7 +94,9 @@ async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcCha
   const refs3 = list.filter((c) => c.field === "c3inv" || c.field === "c3passref");
   const carrier = list.filter((c) => c.field.startsWith("c3") && !refs3.includes(c));
   const inv = list.filter((c) => c.field === "invoice");
+  const where = list.filter((c) => c.field === "cont" || c.field === "emptyret");
   await step(inv, () => saveInvoice(supabase, id, inv[0]));
+  await step(where, () => saveContDepot(supabase, id, where));
   await step(price, () => savePrice(supabase, id, price));
   await step(fees, () => saveFees(supabase, id, fees));
   await step(carrier, () => saveCarrier(supabase, id, carrier));
@@ -125,6 +129,70 @@ async function saveInvoice(supabase: Sb, id: string, c: Ch) {
   const { data, error } = await supabase.from("shipments").update({ invoice_no: v || null }).eq("id", id).neq("status", "cancelled").select("id");
   if (error) throw error;
   if (!data?.length) throw new ActionError("Không sửa được chuyến (chuyến đã hủy hoặc không có quyền).");
+}
+
+/** Số cont, điểm hạ rỗng (ghép tên với danh mục, không tự thêm điểm mới) */
+async function saveContDepot(supabase: Sb, id: string, list: Ch[]) {
+  const patch: Record<string, unknown> = {};
+  for (const c of list) {
+    const v = typeof c.value === "string" ? c.value.trim() : "";
+    if (c.field === "cont") patch.container_no = v ? v.toUpperCase().replace(/\s+/g, "") : null;
+    else if (!v) patch.empty_return_location_id = null;
+    else {
+      const m = (await resolveDepots(supabase, [v])).get(v);
+      if (!m || "error" in m) throw new ActionError(m?.error ?? `Không thấy điểm hạ rỗng "${v}" trong danh mục`);
+      patch.empty_return_location_id = m.id;
+    }
+  }
+  const { data, error } = await supabase.from("shipments").update(patch).eq("id", id).neq("status", "cancelled").select("id");
+  if (error) throw error;
+  if (!data?.length) throw new ActionError("Không sửa được chuyến (chuyến đã hủy hoặc không có quyền).");
+}
+
+type DepotMatch = { id: string; name: string } | { error: string };
+
+/**
+ * Ghép tên điểm hạ rỗng trong file với danh mục địa điểm: tên / mã giống hệt (bỏ dấu, ký tự đặc biệt) → tên gọi khác
+ * (Dán từ Excel) → bỏ chữ chung "Depot, Bãi, Cảng…". Ưu tiên điểm đánh dấu hạ rỗng; tên không khớp hoặc khớp nhiều điểm thì báo.
+ */
+async function resolveDepots(supabase: Sb, names: string[]): Promise<Map<string, DepotMatch>> {
+  type Loc = { id: string; name: string; code: string | null; is_depot: boolean | null };
+  const locs: Loc[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from("locations").select("id, name, code, is_depot").order("id").range(from, from + 999);
+    if (error) throw error;
+    locs.push(...((data ?? []) as Loc[]));
+    if (!data || data.length < 1000) break;
+  }
+  const { data: al } = await supabase.from("name_aliases").select("alias_key, target_id").eq("kind", "location").limit(10000);
+  const aliases = new Map(((al ?? []) as { alias_key: string; target_id: string }[]).map((a) => [a.alias_key, a.target_id]));
+  const byId = new Map(locs.map((l) => [l.id, l]));
+  const depots = locs.filter((l) => l.is_depot);
+  const out = new Map<string, DepotMatch>();
+  for (const n of names) {
+    const k = matchKey(n);
+    const ck = coreKey(n);
+    const pick = (ls: Loc[]): DepotMatch | null =>
+      ls.length === 1 ? { id: ls[0].id, name: ls[0].name } : ls.length > 1 ? { error: `"${n}" khớp ${ls.length} điểm (${ls.slice(0, 3).map((l) => l.name).join(", ")}…): sửa tên cho đúng` } : null;
+    const al = aliases.get(k);
+    const r =
+      pick(depots.filter((l) => matchKey(l.name) === k || (l.code && matchKey(l.code) === k))) ??
+      (al && byId.get(al) ? { id: al, name: byId.get(al)!.name } : null) ??
+      pick(locs.filter((l) => matchKey(l.name) === k || (l.code && matchKey(l.code) === k))) ??
+      (ck ? pick(depots.filter((l) => coreKey(l.name) === ck)) : null);
+    out.set(n, r ?? { error: `Không thấy điểm hạ rỗng "${n}" trong danh mục (thêm ở Danh mục địa điểm, đánh dấu Điểm hạ rỗng, rồi nhập lại)` });
+  }
+  return out;
+}
+
+/** Kiểm tra trước các tên điểm hạ rỗng trong file Excel (bước xem trước, chưa ghi gì) */
+export async function matchDepotNames(names: string[]): Promise<ActionResult<Record<string, DepotMatch>>> {
+  return runAction(async () => {
+    await requirePermission("shipments.update", "dispatch.update", "receivables.create");
+    const list = [...new Set((Array.isArray(names) ? names : []).map((x) => String(x ?? "").trim()).filter((x) => x && x.length <= 300))].slice(0, 3000);
+    if (!list.length) return {};
+    return Object.fromEntries(await resolveDepots(await createClient(), list));
+  });
 }
 
 /** Đơn giá, % dầu thu khách; tiền dầu do CSDL tự tính (Cước = Đơn giá × (1 + % dầu)) */

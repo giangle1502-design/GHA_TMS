@@ -19,10 +19,12 @@ export type RcField =
   | `feeref:${string}` // Số hóa đơn / chứng từ của phí thu khách (chữ)
   | "invoice" // Số hóa đơn cước GHA xuất cho khách (shipments.invoice_no, chữ)
   | "c3inv" // Số HĐ nhà xe 3PL xuất cho GHA (payables.invoice_no, chữ)
-  | "c3passref"; // Số HĐ khoản chi hộ 3PL trả thay (dòng chi hộ 3PL, chữ)
+  | "c3passref" // Số HĐ khoản chi hộ 3PL trả thay (dòng chi hộ 3PL, chữ)
+  | "cont" // Số cont (shipments.container_no, chữ)
+  | "emptyret"; // Điểm hạ rỗng: gõ tên, ghép với danh mục điểm hạ rỗng (shipments.empty_return_location_id)
 
 /** Ô chữ (số hóa đơn), các ô còn lại là số */
-export const isTextField = (f: RcField) => f === "invoice" || f === "c3inv" || f === "c3passref" || f.startsWith("feeref:");
+export const isTextField = (f: RcField) => f === "invoice" || f === "c3inv" || f === "c3passref" || f === "cont" || f === "emptyret" || f.startsWith("feeref:");
 
 /** Một thay đổi gửi lên máy chủ: ghi vào chuyến đầu (đại diện) của dòng */
 export type RcChange = { shipmentId: string; code: string; field: RcField; value: number | string | null };
@@ -96,6 +98,8 @@ export function rcText(r: RcRow, f: RcField): string {
   if (f === "invoice") return r.invoiceNo;
   if (f === "c3inv") return r.c3Invoice;
   if (f === "c3passref") return r.c3PassRef;
+  if (f === "cont") return r.containerNo;
+  if (f === "emptyret") return r.emptyReturn;
   return r.fees[f.slice(7)]?.ref ?? "";
 }
 
@@ -121,6 +125,11 @@ export function rcValue(r: RcRow, f: RcField): number | null {
 export function rcLock(r: RcRow, f: RcField): string {
   if (f === "price" || f === "fuel") return r.priceLock;
   if (f === "invoice") return r.invoiceLock;
+  if (f === "cont" || f === "emptyret") {
+    if (r.cancelled) return "Chuyến đã hủy";
+    if (f === "cont" && r.containerNo.includes(",")) return "Xe ghép nhiều cont: sửa số cont ở Điều phối / Quản lý chuyến";
+    return "";
+  }
   if (f.startsWith("fee:")) return r.feeLock || r.fees[f.slice(4)]?.lock || "";
   if (f.startsWith("feeref:")) {
     // Số HĐ là chữ, không đổi tiền: sửa được cả khi chuyến đã lập công nợ (SQL 9048)
