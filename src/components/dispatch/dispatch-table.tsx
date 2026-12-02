@@ -44,6 +44,7 @@ import { DriverPayCell } from "./driver-pay-cell";
 import { FreightPriceCell, QuickFreightButton } from "./quick-freight-dialog";
 import { ContainerNoCell } from "./container-no-cell";
 import { Carrier3plCell, Driver3plCell } from "./carrier-cells";
+import { FeeFlagCell } from "./fee-flag-cell";
 import { VehiclePlateCell } from "./vehicle-plate-cell";
 import { CancelDialog, DeleteCancelledButton, RestoreShipmentButton } from "./cancel-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
@@ -303,6 +304,24 @@ const BASE_COLS: Col[] = [
     text: (r) => r.delivery_days ?? (r.work_days && r.work_days > 1 ? r.work_days : null),
     render: () => null,
   },
+  {
+    key: "requires_pass_through",
+    label: "Có chi hộ",
+    width: 72,
+    hint: "Tick nếu chuyến có phí chi hộ (nâng hạ, cược cont, tờ khai…). Tick là lưu ngay, không phải mở đơn. Chuyến có tick mà chưa nhập phí hiện ở trang Phí bốc xếp, chi hộ chưa nhập.",
+    sort: (r) => (r.requires_pass_through ? 1 : 0),
+    text: (r) => (r.requires_pass_through ? "Có" : ""),
+    render: () => null,
+  },
+  {
+    key: "requires_loading",
+    label: "Có bốc xếp",
+    width: 80,
+    hint: "Tick nếu chuyến có chi phí bốc xếp. Tick là lưu ngay, không phải mở đơn. Chuyến có tick mà chưa nhập phí bốc xếp hiện ở trang Bốc xếp 3PL và Phí chưa nhập.",
+    sort: (r) => (r.requires_loading ? 1 : 0),
+    text: (r) => (r.requires_loading ? "Có" : ""),
+    render: () => null,
+  },
   { key: "plan_code", label: "Kế hoạch", width: 100, defaultHidden: true, sort: (r) => r.plan_code, render: (r) => r.plan_code },
   { key: "quantity", label: "SL", width: 64, align: "right", defaultHidden: true, sort: (r) => Number(r.quantity), render: (r) => formatNumber(r.quantity) },
   {
@@ -516,6 +535,8 @@ export function DispatchTable({
             <ShipmentInputCell r={r} field="trip_order" label="Thứ tự chuyến" display={r.trip_order ? formatNumber(r.trip_order) : null} editable={edit} />
           ) : c.key === "quantity" && !grouped ? (
             <ShipmentInputCell r={r} field="quantity" label="Số lượng" display={formatNumber(r.quantity)} editable={edit} />
+          ) : c.key === "requires_pass_through" || c.key === "requires_loading" ? (
+            <PerTrip r={r}>{(m) => <FeeFlagCell r={m} flag={c.key === "requires_loading" ? "loading" : "pass_through"} editable={canAssign} />}</PerTrip>
           ) : c.key === "notes" && !grouped ? (
             <ShipmentInputCell r={r} field="notes" label="Ghi chú" display={r.notes} editable={edit} />
           ) : def && !grouped ? (

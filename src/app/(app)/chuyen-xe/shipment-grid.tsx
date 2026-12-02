@@ -37,6 +37,7 @@ import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
 import { VehicleOrderCell } from "@/components/dispatch/vehicle-order-cell";
 import { ContainerNoCell } from "@/components/dispatch/container-no-cell";
 import { DeliveryDaysCell } from "@/components/dispatch/delivery-days-cell";
+import { FeeFlagCell } from "@/components/dispatch/fee-flag-cell";
 import { CustomFieldCell, PricingUnitCell, ShipmentDateCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import { VehiclePlateCell } from "@/components/dispatch/vehicle-plate-cell";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
@@ -127,6 +128,9 @@ const COLS: Col[] = [
     defaultHidden: true,
     render: (r) => r.delivery_days ?? (r.work_days && r.work_days > 1 ? r.work_days : ""),
   },
+  // Tick là lưu ngay vào chuyến (ô vẽ ở cellOf), không phải mở Sửa đơn
+  { key: "requires_pass_through", label: "Có chi hộ", width: 72, render: (r) => (r.requires_pass_through ? "Có" : "") },
+  { key: "requires_loading", label: "Có bốc xếp", width: 80, render: (r) => (r.requires_loading ? "Có" : "") },
   { key: "plan_code", label: "Kế hoạch", width: 100, defaultHidden: true, render: (r) => r.plan_code },
   { key: "vehicle_type_name", label: "Loại xe", width: 120, render: (r) => r.vehicle_type_name },
   { key: "container_no", label: "Số cont", width: 120, render: (r) => r.container_no },
@@ -349,6 +353,8 @@ export function ShipmentGrid({
                   </div>
                 );
               if (c.key === "trip_order") return <VehicleOrderCell r={r} editable={canSetOrder} />;
+              if (c.key === "requires_pass_through" || c.key === "requires_loading")
+                return <FeeFlagCell r={r} flag={c.key === "requires_loading" ? "loading" : "pass_through"} editable={canEdit} />;
               // Sửa nhanh số cont, số xe (chọn trong danh mục xe) ngay trên bảng
               if (c.key === "container_no") return <ContainerNoCell r={r} editable={canEdit} />;
               if (c.key === "plate_number") return <VehiclePlateCell r={r} editable={canAssign} empty="" className="-ml-1" />;

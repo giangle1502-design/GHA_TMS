@@ -82,6 +82,10 @@ export type ShipmentListRow = {
   delivery_phone?: string | null;
   /** Nhà xe 3PL của chuyến (SQL 9018): ghi ở chuyến hoặc theo xe/tài xế 3PL; trống với người không xem được 3PL */
   carrier_supplier_id?: string | null;
+  /** Tick "Có chi phí bốc xếp" (gắn thêm ở Điều phối / Quản lý chuyến) */
+  requires_loading?: boolean;
+  /** Tick "Có chi hộ" */
+  requires_pass_through?: boolean;
   carrier_name?: string | null;
   /** Các chuyến (của nhiều đơn) đi chung một xe, cùng lượt: cùng giá trị = gộp 1 dòng (SQL 9032, 9035) */
   load_group_id?: string | null;
