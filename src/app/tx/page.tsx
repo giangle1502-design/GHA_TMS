@@ -73,7 +73,29 @@ type Trip = {
   /** Hình thức giao (Pallet / Xá…) và hàng hóa của chuyến (9021) */
   delivery_method?: string | null;
   goods?: Goods[];
+  /** Đơn ghép chung một xe (9035) + liên hệ / bản đồ điểm hạ rỗng (9044) */
+  load_group_id?: string | null;
+  empty_return_contact?: string | null;
+  empty_return_phone?: string | null;
+  empty_return_maps_url?: string | null;
+  empty_return_gate_instructions?: string | null;
+  offroute_return_contact?: string | null;
+  offroute_return_phone?: string | null;
+  offroute_return_maps_url?: string | null;
+  offroute_return_gate_instructions?: string | null;
 };
+type PlaceExtras = Pick<
+  Trip,
+  | "load_group_id"
+  | "empty_return_contact"
+  | "empty_return_phone"
+  | "empty_return_maps_url"
+  | "empty_return_gate_instructions"
+  | "offroute_return_contact"
+  | "offroute_return_phone"
+  | "offroute_return_maps_url"
+  | "offroute_return_gate_instructions"
+> & { shipment_id: string };
 type Goods = { item_code: string | null; item_name: string | null; quantity: number | null; unit: string | null };
 
 /** Gợi ý thời gian xuống hàng theo hình thức giao */
@@ -97,14 +119,17 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   const me = token ? ((await supabase.rpc("driver_link_me", { p_token: token })).data as { plate: string; driver_name: string | null } | null) : null;
   if (!me) return <PlateForm />;
 
-  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes] = await Promise.all([
+  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes] = await Promise.all([
     supabase.rpc("driver_link_trips", { p_token: token }),
     supabase.rpc("driver_link_categories", { p_token: token }),
     supabase.rpc("driver_app_settings"),
     supabase.rpc("driver_link_trip_flags", { p_token: token }),
     supabase.rpc("driver_link_containers", { p_token: token }),
     supabase.rpc("driver_link_goods", { p_token: token }),
+    supabase.rpc("driver_link_place_extras", { p_token: token }),
   ]);
+  // Đơn ghép xe + liên hệ điểm hạ rỗng (CSDL chưa nâng cấp 9044 thì như trước)
+  const extras = new Map(((extraRes.data ?? []) as PlaceExtras[]).map((x) => [x.shipment_id, x]));
   // Hình thức giao + hàng hóa (CSDL chưa nâng cấp 9021 thì không hiện)
   const goods = new Map(((goodsRes.data ?? []) as { shipment_id: string; delivery_method: string | null; items: Goods[] }[]).map((g) => [g.shipment_id, g]));
   // Trả rỗng & cược cont theo chuyến (CSDL chưa nâng cấp 9008 thì không hiện)
@@ -119,6 +144,8 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     container: containers.get(t.shipment_id) ?? null,
     delivery_method: goods.get(t.shipment_id)?.delivery_method ?? null,
     goods: goods.get(t.shipment_id)?.items ?? [],
+    ...(extras.get(t.shipment_id) ?? {}),
+    shipment_id: t.shipment_id,
   }));
   const settings = parseDriverAppSettings(cfg.data);
   const categories = ((fin.data as { categories?: ExpenseCategory[] } | null)?.categories ?? []) as ExpenseCategory[];
@@ -144,7 +171,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
       </div>
 
       {shown ? (
-        <TripCard t={shown} categories={categories} settings={settings} />
+        <TripCard t={shown} categories={categories} settings={settings} group={groupMates(shown, trips)} />
       ) : (
         <div data-no-trip className="rounded-2xl border bg-card p-8 text-center font-medium text-muted-foreground">
           Chưa có chuyến, chờ điều phối sắp xếp
@@ -157,7 +184,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
           <summary className="cursor-pointer text-sm font-medium">Chuyến đã xong gần đây ({recentDone.length}){settings.expense_enabled ? ": xem, bổ sung chi phí" : ""}</summary>
           <div className="mt-3 space-y-3">
             {recentDone.map((t) => (
-              <TripCard key={t.shipment_id} t={t} categories={categories} settings={settings} />
+              <TripCard key={t.shipment_id} t={t} categories={categories} settings={settings} group={groupMates(t, trips)} />
             ))}
           </div>
         </details>
@@ -166,7 +193,63 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   );
 }
 
-function TripCard({ t, categories, settings }: { t: Trip; categories: ExpenseCategory[]; settings: DriverAppSettings }) {
+/** Các chuyến (đơn khác) đi chung một xe, cùng lượt với chuyến t */
+function groupMates(t: Trip, trips: Trip[]): Trip[] {
+  if (!t.load_group_id) return [];
+  return trips.filter((o) => o.load_group_id === t.load_group_id && o.shipment_id !== t.shipment_id && o.status !== "cancelled");
+}
+
+type Stop = { key: string; label: string; name: string; address: string | null; contact: string | null; phone: string | null; maps: string | null; gate: string | null; tone?: "warn" };
+
+/**
+ * Đủ các điểm của chuyến theo thứ tự chạy: Điểm nhận → Điểm giao → Điểm hạ rỗng (nếu có).
+ * Xe ghép nhiều đơn: thêm điểm nhận/giao/hạ rỗng của các đơn đi chung (bỏ điểm trùng).
+ */
+function tripStops(t: Trip, group: Trip[] = []): Stop[] {
+  const all = [t, ...group];
+  const many = all.length > 1;
+  const tag = (x: Trip) => (many ? ` · ${x.shipment_code}` : "");
+  const stops: Stop[] = [];
+  const seen = new Set<string>();
+  const push = (kind: string, st: Stop) => {
+    const id = `${kind}|${st.name}|${st.address ?? ""}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    stops.push(st);
+  };
+  const numbered = (base: string, n: number) => (n > 1 ? `${base} ${stops.filter((x) => x.label.startsWith(base)).length + 1}` : base);
+  const nPick = new Set(all.map((x) => `${x.pickup_name}|${x.pickup_address}`)).size;
+  const nDel = new Set(all.map((x) => `${x.delivery_name}|${x.delivery_address}`)).size;
+  for (const x of all)
+    push("p", { key: `p-${x.shipment_id}`, label: numbered("Điểm nhận", nPick) + (nPick > 1 ? tag(x) : ""), name: x.pickup_name, address: x.pickup_address, contact: x.pickup_contact, phone: x.pickup_phone, maps: x.pickup_maps_url, gate: x.pickup_gate_instructions });
+  for (const x of all)
+    push("d", { key: `d-${x.shipment_id}`, label: numbered("Điểm giao", nDel) + (nDel > 1 ? tag(x) : ""), name: x.delivery_name, address: x.delivery_address, contact: x.delivery_contact, phone: x.delivery_phone, maps: x.delivery_maps_url, gate: x.delivery_gate_instructions });
+  for (const x of all) {
+    if (x.empty_return_name)
+      push("e", { key: `e-${x.shipment_id}`, label: "Điểm hạ rỗng", name: x.empty_return_name, address: x.empty_return_address ?? null, contact: x.empty_return_contact ?? null, phone: x.empty_return_phone ?? null, maps: x.empty_return_maps_url ?? null, gate: x.empty_return_gate_instructions ?? null });
+    if (x.offroute_return_name)
+      push("o", { key: `o-${x.shipment_id}`, label: "Hạ rỗng trái tuyến", name: x.offroute_return_name, address: x.offroute_return_address ?? null, contact: x.offroute_return_contact ?? null, phone: x.offroute_return_phone ?? null, maps: x.offroute_return_maps_url ?? null, gate: x.offroute_return_gate_instructions ?? null, tone: "warn" });
+  }
+  return stops;
+}
+
+function TripStops({ t, group }: { t: Trip; group: Trip[] }) {
+  const stops = tripStops(t, group);
+  return (
+    <div data-trip-stops>
+      {group.length ? (
+        <p data-load-group className="mt-3 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm font-medium">
+          Xe ghép {group.length + 1} đơn: {[t, ...group].map((x) => x.shipment_code).join(", ")}
+        </p>
+      ) : null}
+      {stops.map((st) => (
+        <Place {...st} key={st.key} />
+      ))}
+    </div>
+  );
+}
+
+function TripCard({ t, categories, settings, group = [] }: { t: Trip; categories: ExpenseCategory[]; settings: DriverAppSettings; group?: Trip[] }) {
   const st = STATUS[t.status] ?? { label: t.status, variant: "secondary" as const };
   return (
     <div data-trip={t.shipment_code} className={`rounded-2xl border-2 bg-card p-4 shadow-sm ${t.status === "assigned" ? "border-warning" : "border-transparent"}`}>
@@ -190,8 +273,7 @@ function TripCard({ t, categories, settings }: { t: Trip; categories: ExpenseCat
         </span>
       </div>
 
-      <Place label="Điểm nhận" name={t.pickup_name} address={t.pickup_address} contact={t.pickup_contact} phone={t.pickup_phone} maps={t.pickup_maps_url} gate={t.pickup_gate_instructions} />
-      <Place label="Điểm giao" name={t.delivery_name} address={t.delivery_address} contact={t.delivery_contact} phone={t.delivery_phone} maps={t.delivery_maps_url} gate={t.delivery_gate_instructions} />
+      <TripStops t={t} group={group} />
 
       {t.delivery_method || t.goods?.length ? (
         <div data-trip-goods className="mt-3 space-y-1.5 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
@@ -213,23 +295,6 @@ function TripCard({ t, categories, settings }: { t: Trip; categories: ExpenseCat
                 </li>
               ))}
             </ul>
-          ) : null}
-        </div>
-      ) : null}
-
-      {t.empty_return_name || t.offroute_return_name ? (
-        <div className="mt-3 space-y-1 rounded-xl bg-muted px-3 py-2 text-sm">
-          {t.empty_return_name ? (
-            <div>
-              Hạ rỗng: <strong>{t.empty_return_name}</strong>
-              {t.empty_return_address ? <span className="text-muted-foreground"> · {t.empty_return_address}</span> : null}
-            </div>
-          ) : null}
-          {t.offroute_return_name ? (
-            <div className="text-amber-700 dark:text-amber-400">
-              Hạ rỗng trái tuyến: <strong>{t.offroute_return_name}</strong>
-              {t.offroute_return_address ? <span> · {t.offroute_return_address}</span> : null}
-            </div>
           ) : null}
         </div>
       ) : null}
@@ -316,19 +381,22 @@ function TripCard({ t, categories, settings }: { t: Trip; categories: ExpenseCat
   );
 }
 
-function Place(p: { label: string; name: string; address: string; contact: string | null; phone: string | null; maps: string | null; gate: string | null }) {
-  const mapsUrl = p.maps ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address)}`;
+function Place(p: Stop) {
+  const tel = p.phone ? p.phone.replace(/[^0-9+]/g, "") : "";
+  const mapsUrl = p.maps ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address || p.name)}`;
+  const warn = p.tone === "warn";
   return (
-    <div className="mt-3 flex gap-3">
-      <MapPin className="mt-0.5 size-5 shrink-0 text-primary" />
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium uppercase text-muted-foreground">{p.label}</div>
+    <div data-stop={p.label} className="mt-3 flex gap-3">
+      <MapPin className={`mt-0.5 size-5 shrink-0 ${warn ? "text-amber-600" : "text-primary"}`} />
+      {/* Không cắt chữ: tên, địa chỉ dài tự xuống dòng */}
+      <div className="min-w-0 flex-1 break-words">
+        <div className={`text-xs font-medium uppercase ${warn ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>{p.label}</div>
         <div className="font-semibold">{p.name}</div>
-        <div className="text-sm text-muted-foreground">{p.address}</div>
+        {p.address && p.address !== p.name ? <div className="text-sm text-muted-foreground">{p.address}</div> : null}
         <div className="text-sm">
-          SĐT {p.label.toLowerCase()}:{" "}
+          SĐT:{" "}
           {p.phone ? (
-            <a href={`tel:${p.phone.replace(/[^0-9+]/g, "")}`} className="font-semibold text-primary">
+            <a href={`tel:${tel}`} className="font-semibold text-primary">
               {p.phone}
             </a>
           ) : (
@@ -342,8 +410,8 @@ function Place(p: { label: string; name: string; address: string; contact: strin
             <Navigation className="size-4" /> Chỉ đường
           </a>
           {p.phone ? (
-            <a href={`tel:${p.phone.replace(/[^0-9+]/g, "")}`} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm font-medium">
-              <Phone className="size-4" /> Gọi {p.label.toLowerCase()}
+            <a href={`tel:${tel}`} className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm font-medium">
+              <Phone className="size-4" /> Gọi
             </a>
           ) : null}
         </div>
