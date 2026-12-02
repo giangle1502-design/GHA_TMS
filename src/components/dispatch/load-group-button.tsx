@@ -1,10 +1,10 @@
 "use client";
 import { useState, useTransition } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Combine, Loader2, Split } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ReturnLink } from "@/components/layout/return-link";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { clearLoadGroup, setLoadGroup } from "@/app/(app)/dieu-phoi/load-group-actions";
 import { formatVND } from "@/lib/format";
@@ -20,13 +20,13 @@ export function GroupCodes({ r, field }: { r: GroupedShipmentRow; field: "shipme
         <span key={m.id} className="whitespace-nowrap">
           {i > 0 ? <span className="text-muted-foreground">+ </span> : null}
           {field === "shipment" ? (
-            <Link href={`/chuyen-xe/${m.id}`} className="font-medium text-primary hover:underline">
+            <ReturnLink href={`/chuyen-xe/${m.id}`} className="font-medium text-primary hover:underline">
               {m.shipment_code}
-            </Link>
+            </ReturnLink>
           ) : (
-            <Link href={`/dieu-phoi/don-hang/${m.order_id}`} className="hover:text-primary hover:underline">
+            <ReturnLink href={`/dieu-phoi/don-hang/${m.order_id}`} className="hover:text-primary hover:underline">
               {m.order_code}
-            </Link>
+            </ReturnLink>
           )}
         </span>
       ))}

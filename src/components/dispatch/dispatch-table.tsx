@@ -1,6 +1,7 @@
 "use client";
 import { useMemo, useRef, useState, useTransition, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import Link from "next/link";
+import { ReturnLink, ReturnToProvider } from "@/components/layout/return-link";
+import { CustomFieldCell, ShipmentDateCell, ShipmentInputCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import {
   flexRender,
   getCoreRowModel,
@@ -150,18 +151,18 @@ const BASE_COLS: Col[] = [
         {(r as GroupedShipmentRow).group_rows ? (
           <GroupCodes r={r} field="shipment" />
         ) : (
-          <Link href={`/chuyen-xe/${r.id}`} className="font-medium whitespace-nowrap text-primary hover:underline">
+          <ReturnLink href={`/chuyen-xe/${r.id}`} className="font-medium whitespace-nowrap text-primary hover:underline">
             {r.shipment_code}
-          </Link>
+          </ReturnLink>
         )}
         {r.trip_order || r.plan_code ? (
           <div className="truncate text-xs text-muted-foreground">
             {r.trip_order ? <b className="text-primary">Thứ tự {r.trip_order}</b> : null}
             {r.trip_order && r.plan_code ? " · " : null}
             {r.plan_code ? (
-              <Link href={`/ke-hoach?q=${encodeURIComponent(r.plan_code)}`} className="hover:text-primary hover:underline">
+              <ReturnLink href={`/ke-hoach?q=${encodeURIComponent(r.plan_code)}`} className="hover:text-primary hover:underline">
                 KH {r.plan_code}
-              </Link>
+              </ReturnLink>
             ) : null}
           </div>
         ) : null}
@@ -191,9 +192,9 @@ const BASE_COLS: Col[] = [
       (r as GroupedShipmentRow).group_rows ? (
         <GroupCodes r={r} field="order" />
       ) : (
-        <Link href={`/dieu-phoi/don-hang/${r.order_id}`} className="whitespace-nowrap hover:text-primary hover:underline">
+        <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}`} className="whitespace-nowrap hover:text-primary hover:underline">
           {r.order_code}
-        </Link>
+        </ReturnLink>
       ),
   },
   {
@@ -284,9 +285,9 @@ const BASE_COLS: Col[] = [
   {
     key: "unit_price",
     label: "Đơn giá cước",
-    width: 140,
+    width: 170,
     align: "right",
-    hint: "Đơn giá cước vận chuyển chưa hỗ trợ dầu · % hỗ trợ dầu. Bấm nút bảng giá cạnh số để xem bảng giá xe cont, xe tải, theo tuyến và lấy giá cho chuyến.",
+    hint: "Đơn giá cước vận chuyển chưa hỗ trợ dầu · % hỗ trợ dầu. Bấm vào số để gõ trực tiếp (Enter để lưu), hoặc bấm nút bảng giá cạnh số để xem bảng giá xe cont, xe tải, theo tuyến và lấy giá cho chuyến.",
     sort: (r) => Number(r.unit_price) || null,
     text: (r) => (Number(r.unit_price) ? Number(r.unit_price) : "Chưa có giá"),
     render: () => null,
@@ -336,6 +337,15 @@ const BASE_COLS: Col[] = [
 ];
 
 const DEFAULT_PINNED: string[] = [];
+/** Cột chọn trong danh mục ngay trên dòng (như Quản lý chuyến) */
+const REF_COLS: Record<string, "pickup_location_id" | "delivery_location_id" | "empty_return_location_id" | "offroute_return_location_id" | "vehicle_type_id" | "driver_id"> = {
+  pickup_name: "pickup_location_id",
+  delivery_name: "delivery_location_id",
+  empty_return_name: "empty_return_location_id",
+  offroute_return_name: "offroute_return_location_id",
+  vehicle_type_name: "vehicle_type_id",
+  driver_name: "driver_id",
+};
 const collator = new Intl.Collator("vi", { numeric: true, sensitivity: "base" });
 
 const emptyToUndef = (v: SortVal) => (v === null || v === undefined || v === "" ? undefined : v);
@@ -366,6 +376,7 @@ export function DispatchTable({
   exportName,
   show3pl = false,
   driverAppCarrierIds = NO_IDS,
+  canUpload = true,
 }: {
   rows: ShipmentListRow[];
   canAssign: boolean;
@@ -393,12 +404,16 @@ export function DispatchTable({
   show3pl?: boolean;
   /** Nhà xe 3PL để tài xế tự thao tác trên app: không hiện nút Nhận thay */
   driverAppCarrierIds?: string[];
+  /** Được tải ảnh, chứng từ khi Hoàn thành chuyến thay tài xế ngay trên dòng */
+  canUpload?: boolean;
 }) {
   const fillDriver = canFillDriver ?? canAssign;
   const [savePending, startSave] = useTransition();
   const [exportPending, startExport] = useTransition();
   const showActions = canAssign || canCancel || rows.some((r) => r.can_approve_dispatch || r.driver_id || r.status !== "cancelled");
   const kindCol = extraColumns.find((c) => c.serviceKind);
+  // Trường bổ sung của chuyến: gõ / chọn trực tiếp trên dòng
+  const extraDefs = useMemo(() => new Map(extraColumns.filter((c) => c.def).map((c) => [c.key, c.def!])), [extraColumns]);
   const dropCol = extraColumns.find((c) => c.dropOff);
 
   const cols = useMemo<Col[]>(() => {
@@ -478,8 +493,48 @@ export function DispatchTable({
           // Một xe một lượt: số cont, thứ tự xe, số ngày giao chung cả nhóm (sửa ở chuyến đầu, CSDL chép sang chuyến còn lại);
           // cước theo mã chuyến: một đơn giá (chuyến đầu)
           const head = groupHead(r);
-          return c.key === "actions" ? (
-            <PerTrip r={r}>{(m) => <Actions r={m} canAssign={canAssign} canCancel={canCancel} canDelete={canDelete} canFillDriver={fillDriver} driverAppCarrierIds={driverAppCarrierIds} />}</PerTrip>
+          // Gõ / chọn trực tiếp trên dòng (dòng gộp nhiều đơn: sửa ở từng chuyến, mở chi tiết chuyến)
+          const edit = canAssign && !grouped && r.status !== "cancelled";
+          const refField = REF_COLS[c.key];
+          const def = c.key.startsWith("cf_") ? extraDefs.get(c.key) : undefined;
+          return refField && !grouped ? (
+            <ShipmentRefCell r={r} field={refField} display={c.render(r, now)} editable={edit && (refField !== "driver_id" || !r.carrier_supplier_id)} />
+          ) : c.key === "pickup_at" && !grouped ? (
+            <>
+              <div className="-ml-1">
+                <ShipmentDateCell r={r} field="pickup_at" display={<span className="font-medium">{formatDate(r.pickup_at)}</span>} editable={edit} />
+              </div>
+              {r.expected_delivery_at && formatDate(r.expected_delivery_at) !== formatDate(r.pickup_at) ? (
+                <div className="-ml-1">
+                  <ShipmentDateCell r={r} field="expected_delivery_at" display={<span className="text-xs text-muted-foreground">Giao {formatDate(r.expected_delivery_at)}</span>} editable={edit} />
+                </div>
+              ) : null}
+            </>
+          ) : c.key === "notes" && !grouped ? (
+            <ShipmentInputCell r={r} field="notes" label="Ghi chú" display={r.notes} editable={edit} />
+          ) : def && !grouped ? (
+            <CustomFieldCell r={r} def={def} display={c.render(r, now)} editable={edit} />
+          ) : c.key === "route" && !grouped ? (
+            <>
+              {c.render(r, now)}
+              {/* Chưa có điểm hạ rỗng: chọn ngay trong ô Tuyến đường */}
+              {edit && !r.empty_return_name ? (
+                <ShipmentRefCell
+                  r={r}
+                  field="empty_return_location_id"
+                  display={
+                    <span className="flex items-center gap-1 text-xs text-primary">
+                      <ArrowRight className="size-3.5 shrink-0" /> Chọn điểm hạ rỗng
+                    </span>
+                  }
+                  editable
+                />
+              ) : null}
+            </>
+          ) : c.key === "actions" ? (
+            <PerTrip r={r}>
+              {(m) => <Actions r={m} canAssign={canAssign} canCancel={canCancel} canDelete={canDelete} canFillDriver={fillDriver} canUpload={canUpload} driverAppCarrierIds={driverAppCarrierIds} />}
+            </PerTrip>
           ) : c.key === "vehicle_day_order" ? (
             <VehicleOrderCell r={head} editable={canAssign} />
           ) : c.key === "unit_price" ? (
@@ -504,7 +559,7 @@ export function DispatchTable({
           );
         },
       })),
-    [cols, canAssign, canCancel, canDelete, fillDriver, now, candidates, driverAppCarrierIds],
+    [cols, canAssign, canCancel, canDelete, fillDriver, canUpload, now, candidates, driverAppCarrierIds, extraDefs],
   );
 
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -636,7 +691,7 @@ export function DispatchTable({
     .join(", ");
 
   return (
-    <>
+    <ReturnToProvider>
       {toolbar ? (
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">
@@ -775,7 +830,7 @@ export function DispatchTable({
           </table>
         </div>
       )}
-    </>
+    </ReturnToProvider>
   );
 }
 
@@ -785,6 +840,7 @@ function Actions({
   canCancel,
   canDelete,
   canFillDriver,
+  canUpload,
   driverAppCarrierIds,
 }: {
   r: ShipmentListRow;
@@ -792,6 +848,7 @@ function Actions({
   canCancel: boolean;
   canDelete: boolean;
   canFillDriver: boolean;
+  canUpload: boolean;
   driverAppCarrierIds: string[];
 }) {
   // Nhà xe 3PL tài xế tự làm trên app (Thành Cảnh, Thế Bùi): GHA không làm thay
@@ -809,7 +866,7 @@ function Actions({
         <ResubmitTripButton compact shipmentId={r.id} shipmentCode={r.shipment_code} reason={r.dispatch_reject_reason} />
       ) : null}
       {canAssign && !driverApp && ((r.driver_id && ["assigned", "accepted", "in_transit"].includes(r.status)) || plateOnly3pl) && r.dispatch_approval !== "pending" && r.dispatch_approval !== "rejected" ? (
-        <ActForDriverQuick shipmentId={r.id} code={r.shipment_code} status={plateOnly3pl ? "assigned" : r.status} />
+        <ActForDriverQuick shipmentId={r.id} code={r.shipment_code} status={plateOnly3pl ? "assigned" : r.status} outsourced={Boolean(r.carrier_supplier_id)} canUpload={canUpload} />
       ) : null}
       {canAssign && driverApp && ["assigned", "accepted", "in_transit"].includes(r.status) ? (
         <span className="self-center px-1 text-xs text-muted-foreground" title="Nhà xe này để tài xế tự nhận, bắt đầu, hoàn thành trên app">
@@ -860,16 +917,16 @@ function Actions({
       ) : null}
       {canAssign && !LOCKED_STATUSES.includes(r.status) ? (
         <Button asChild variant="ghost" size="sm" className="h-7 px-2" title={`Sửa toàn bộ đơn ${r.order_code}, mở tới chuyến ${r.shipment_code}`}>
-          <Link href={`/dieu-phoi/don-hang/${r.order_id}/sua#chuyen-${r.shipment_code}`}>
+          <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}/sua#chuyen-${r.shipment_code}`}>
             <Pencil /> Sửa
-          </Link>
+          </ReturnLink>
         </Button>
       ) : null}
       {canAssign && r.status !== "cancelled" ? (
         <Button asChild variant="ghost" size="icon" className="size-7" title={`Nhân bản: thêm chuyến giống ${r.shipment_code} vào đơn ${r.order_code}`}>
-          <Link href={`/dieu-phoi/don-hang/${r.order_id}/sua?nhanban=${r.id}`} aria-label={`Nhân bản chuyến ${r.shipment_code}`}>
+          <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}/sua?nhanban=${r.id}`} aria-label={`Nhân bản chuyến ${r.shipment_code}`}>
             <Copy />
-          </Link>
+          </ReturnLink>
         </Button>
       ) : null}
       {canCancel && CANCELLABLE_STATUSES.includes(r.status) ? <CancelDialog compact shipmentId={r.id} shipmentCode={r.shipment_code} /> : null}
@@ -889,7 +946,13 @@ function vehicleDriverCell(r: ShipmentListRow, editable: boolean) {
           {order}
         </VehiclePlateCell>
       </div>
-      {r.driver_id ? <div className="truncate text-xs text-muted-foreground">{r.driver_name}</div> : null}
+      {editable && !r.carrier_supplier_id && ASSIGNABLE_STATUSES.includes(r.status) ? (
+        <div className="-ml-1 text-xs text-muted-foreground">
+          <ShipmentRefCell r={r} field="driver_id" display={r.driver_name ?? "Chọn tài xế"} editable />
+        </div>
+      ) : r.driver_id ? (
+        <div className="truncate text-xs text-muted-foreground">{r.driver_name}</div>
+      ) : null}
       {r.carrier_name ? <div className="truncate text-xs font-medium text-violet-700 dark:text-violet-300">3PL {r.carrier_name}</div> : null}
     </>
   );

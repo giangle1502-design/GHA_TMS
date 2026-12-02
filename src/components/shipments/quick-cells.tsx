@@ -7,8 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { searchReferences, type RefOption } from "@/lib/entities/actions";
 import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
-import { updateShipmentCustom } from "@/app/(app)/chuyen-xe/actions";
-import { formatValue } from "@/lib/entities/record";
+import { updateShipmentCustom, updateShipmentField } from "@/app/(app)/chuyen-xe/actions";
+import { formatValue, parseNumberVN } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
@@ -374,4 +374,90 @@ export function PricingUnitCell({ r, display, editable, options }: { r: Shipment
       onSave={(v) => save({ field: "pricing_unit", value: v as "trip" | "km" | "ton" })}
     />
   );
+}
+
+/**
+ * Ô gõ trực tiếp Đơn giá / % hỗ trợ dầu / Ghi chú của chuyến (bảng Điều phối): bấm vào ô, gõ, Enter hoặc bấm ra ngoài để lưu, Esc để thôi.
+ * Số nhập kiểu Việt Nam (3,500,000 hoặc 3500000). Lưu xong trả dòng mới cho bảng và tải lại dữ liệu.
+ */
+export function ShipmentInputCell({
+  r,
+  field,
+  label,
+  display,
+  editable,
+  onSaved,
+  className,
+}: {
+  r: ShipmentListRow;
+  field: "unit_price" | "fuel_support_rate" | "notes";
+  label: string;
+  display: ReactNode;
+  editable: boolean;
+  onSaved?: (row: ShipmentListRow) => void;
+  className?: string;
+}) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [pending, start] = useTransition();
+  const isText = field === "notes";
+  const raw = r[field] as number | string | null | undefined;
+  const can = editable && r.status !== "cancelled";
+  if (!can) return <div className={cn("truncate", className)}>{display}</div>;
+  const initial = raw === null || raw === undefined || raw === "" ? "" : isText ? String(raw) : formatNumberPlain(Number(raw));
+
+  function commit(text: string) {
+    setEditing(false);
+    const v = text.trim();
+    if (v === initial.trim()) return;
+    let value: number | string | null;
+    if (isText) value = v || null;
+    else if (!v) {
+      if (field !== "fuel_support_rate") return void toast.error(`${r.shipment_code}: ${label} không được để trống.`);
+      value = null;
+    } else {
+      const n = parseNumberVN(v, field === "unit_price");
+      if (n === null || Number.isNaN(n)) return void toast.error(`${r.shipment_code}: ${label} phải là số.`);
+      value = n;
+    }
+    start(async () => {
+      const res = await updateShipmentField(r.id, field, value, r.version);
+      if (!res.ok || !res.data) return void toast.error(`${r.shipment_code}: ${res.ok ? "Không lưu được" : res.error}`);
+      onSaved?.(res.data);
+      toast.success(`${r.shipment_code}: đã lưu ${label.toLowerCase()}.`);
+      router.refresh();
+    });
+  }
+
+  const title = `Bấm để gõ ${label.toLowerCase()} chuyến ${r.shipment_code}`;
+  if (editing)
+    return (
+      <input
+        autoFocus
+        aria-label={title}
+        defaultValue={initial}
+        inputMode={isText ? undefined : "decimal"}
+        maxLength={isText ? 1000 : 20}
+        className={cn("h-7 w-full min-w-0 rounded border border-ring bg-background px-1.5 text-sm outline-none", !isText && "text-right tabular-nums")}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEditing(false);
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={(e) => commit(e.currentTarget.value)}
+      />
+    );
+  return (
+    <button type="button" disabled={pending} title={title} className={cn(cellBtn, !isText && "justify-end", className)} onClick={() => setEditing(true)}>
+      {pending ? <Loader2 className="size-3.5 animate-spin" /> : <span className="truncate">{display || empty}</span>}
+    </button>
+  );
+}
+
+/** Số không dấu phân cách để sửa (3500000, 8.5) */
+function formatNumberPlain(n: number) {
+  return Number.isFinite(n) ? String(n) : "";
 }

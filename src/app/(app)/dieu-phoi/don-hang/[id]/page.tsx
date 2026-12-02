@@ -11,6 +11,7 @@ import { formatDate, formatDateTime, formatVND } from "@/lib/format";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { PageHeader } from "@/components/layout/page-header";
 import { ClosePageButton } from "@/components/layout/close-page-button";
+import { returnLabel, safeReturnTo, withReturnTo } from "@/lib/return-to";
 import { CancelOrderDialog } from "./cancel-order-dialog";
 import { loadCustomFields, loadTableView, visibleCustomRows } from "@/lib/entities/server";
 import { formatValue, moduleCustomFields } from "@/lib/entities/record";
@@ -42,13 +43,16 @@ type Order = {
   company: { id: string; name: string } | null;
 };
 
-export default async function Page(props: { params: Promise<{ id: string }> }) {
+type PageProps = { params: Promise<{ id: string }>; searchParams: Promise<{ ve?: string | string[] }> };
+
+export default async function Page(props: PageProps) {
   return withErrorDetail(() => PageInner(props));
 }
 
-async function PageInner({ params }: { params: Promise<{ id: string }> }) {
-  const me = await requirePagePermission("dispatch.view", "shipments.view");
-  const { id } = await params;
+async function PageInner({ params, searchParams }: PageProps) {
+  const [me, { id }, sp] = await Promise.all([requirePagePermission("dispatch.view", "shipments.view"), params, searchParams]);
+  // Mở từ Điều phối: quay về đúng Điều phối (bộ lọc, tab đang xem)
+  const ve = safeReturnTo(sp.ve);
   if (!isUuid(id)) notFound();
   const supabase = await createClient();
   const [orderRes, shipRes, orderFieldRows] = await Promise.all([
@@ -82,10 +86,10 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <>
-      <Link href="/dieu-phoi" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> Điều phối
+      <Link href={ve ?? "/dieu-phoi"} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="size-4" /> {ve ? returnLabel(ve) : "Điều phối"}
       </Link>
-      <ClosePageButton fallbackHref="/dieu-phoi" />
+      <ClosePageButton fallbackHref="/dieu-phoi" returnHref={ve} />
       <PageHeader
         title={`Đơn hàng ${order.order_code}`}
         description={<Badge variant={st.variant}>{st.label}</Badge>}
@@ -93,7 +97,7 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
           <>
             {canEditOrder ? (
               <Button asChild variant="outline">
-                <Link href={`/dieu-phoi/don-hang/${order.id}/sua`}>
+                <Link href={withReturnTo(`/dieu-phoi/don-hang/${order.id}/sua`, ve)}>
                   <Pencil /> Sửa toàn bộ đơn
                 </Link>
               </Button>
