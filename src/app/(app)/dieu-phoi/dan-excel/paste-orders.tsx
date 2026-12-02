@@ -56,6 +56,7 @@ type Role = "pickup" | "delivery";
 type Name = { kind: AliasKind; raw: string; key: string; rows: number; auto: MatchResult; roles: Set<Role> };
 const ENTITY_OF: Record<AliasKind, string> = { customer: "customers", location: "locations", product: "products" };
 type QuickMeta = { customRows: CustomFieldRow[]; canCreate: boolean };
+type EditField = "so_to_khai" | "so_phieu" | "ma_hang" | "so_luong" | "so_cont" | "so_xe" | "ngay_giao";
 
 /** Ngày hôm nay + n ngày (YYYY-MM-DD, giờ máy người dùng) */
 function ymdOf(addDays: number): string {
@@ -103,6 +104,10 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
   const [ocr, setOcr] = useState<{ busy: boolean; progress: number; error: string }>({ busy: false, progress: 0, error: "" });
   /** Điểm nhận / điểm giao chọn tay theo từng dòng: "dòng|pickup" → id địa điểm (ưu tiên hơn ghép theo tên) */
   const [rowLoc, setRowLoc] = useState<Map<string, string>>(new Map());
+  /** Bổ sung / sửa tay trên từng dòng (dòng thiếu thông tin): số tờ khai, mã hàng, số lượng, số cont, ngày giao */
+  const [rowEdit, setRowEdit] = useState<Map<number, Partial<Record<EditField, string>>>>(new Map());
+  /** Khách hàng chọn tay trên từng dòng (chọn trong danh mục, không thêm tên trong file) */
+  const [rowCust, setRowCust] = useState<Map<number, string>>(new Map());
   /** File Excel (sheet COST CONT) đã đọc + bộ lọc Nhà vận chuyển / ngày giao */
   const [sheet, setSheet] = useState<SheetData | null>(null);
   const [sheetFilter, setSheetFilter] = useState<CarrierFilter>(() => ({ carrier: "GHA", from: ymdOf(0), to: ymdOf(0), onlyPending: false }));
@@ -136,6 +141,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     if (rows.length !== grid.length) {
       setOrderNos(new Map());
       setRowLoc(new Map());
+      resetRowEdits();
     }
     setGrid(rows);
     setMap(d.map);
@@ -143,7 +149,36 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     setSkip(new Set());
   };
   const recordRows = useMemo(() => toRecordRows(grid, map, headerRow), [grid, map, headerRow]);
-  const records: PasteRecord[] = useMemo(() => recordRows.map((x) => x.rec), [recordRows]);
+  const fileRecords: PasteRecord[] = useMemo(() => recordRows.map((x) => x.rec), [recordRows]);
+  /** Dòng dữ liệu sau khi người dùng bổ sung / sửa tay trên bảng xem trước */
+  const records: PasteRecord[] = useMemo(
+    () => fileRecords.map((r, i) => (rowEdit.has(i) ? { ...r, ...rowEdit.get(i) } : r)),
+    [fileRecords, rowEdit],
+  );
+  const resetRowEdits = () => {
+    setRowEdit(new Map());
+    setRowCust(new Map());
+  };
+  const setRowField = (i: number, f: EditField, v: string) =>
+    setRowEdit((m) => {
+      const cur = { ...(m.get(i) ?? {}) };
+      if ((fileRecords[i]?.[f] ?? "") === v) delete cur[f];
+      else cur[f] = v;
+      // số cont gõ tay thay cho cả cột Số xe (Ecount ghi số cont ở cột Số xe)
+      if (f === "so_cont") cur.so_xe = "";
+      if (f === "so_cont" && (fileRecords[i]?.so_cont ?? "") === v) delete cur.so_xe;
+      const n = new Map(m);
+      if (Object.keys(cur).length) n.set(i, cur);
+      else n.delete(i);
+      return n;
+    });
+  const setRowCustomer = (i: number, id: string) =>
+    setRowCust((m) => {
+      const n = new Map(m);
+      if (id) n.set(i, id);
+      else n.delete(i);
+      return n;
+    });
 
   const readImage = async (file: Blob) => {
     setOcr({ busy: true, progress: 0, error: "" });
@@ -163,6 +198,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     const { rows: picked } = f.from && f.to ? filterCostCont(data, f) : { rows: [] };
     setRowLoc(new Map());
     setOrderNos(new Map());
+    resetRowEdits();
     read(picked.length ? toTSV(data.header, picked) : "", null, "theo_doi");
   };
   const readFile = async (file: File) => {
@@ -270,7 +306,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     const out = records.map((r, i) => {
       const errors: string[] = [];
       const warnings: string[] = [];
-      const customer = pick("customer", r.phap_nhan);
+      const custId = rowCust.get(i);
+      const customer: Pick = custId ? { id: custId, how: "manual", candidates: [] } : pick("customer", r.phap_nhan);
       const pickup = withRowChoice(pickFrom("location", pickupNames(r)), rowLoc.get(`${i}|pickup`));
       const delivery = withRowChoice(pickFrom("location", deliveryNames(r), deliveryDisplay(r)), rowLoc.get(`${i}|delivery`));
       const product = pick("product", r.ma_hang);
@@ -278,8 +315,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       const cont = containerOf(r);
       // ảnh chụp hay đọc nhầm "24,750" thành "24.750": số lượng đọc từ ảnh có dạng 24.750 hiểu là hàng nghìn
       const qty = parseQty(unsure && /^\d{1,3}(\.\d{3})+$/.test((r.so_luong ?? "").trim()) ? r.so_luong!.replace(/\./g, "") : r.so_luong);
-      if (!r.phap_nhan) errors.push(template === "theo_doi" ? "Thiếu Pháp nhân" : "Thiếu Công ty");
-      else if (!customer.id) errors.push(`Chưa ghép khách hàng "${r.phap_nhan}"`);
+      if (!r.phap_nhan && !customer.id) errors.push(template === "theo_doi" ? "Thiếu Pháp nhân: chọn khách hàng ở cột Khách hàng" : "Thiếu Công ty: chọn khách hàng ở cột Khách hàng");
+      else if (!customer.id || customer.id === RAW_KEEP) errors.push(`Chưa ghép khách hàng "${r.phap_nhan}"`);
       if (!pickup.raw && !pickup.id) errors.push(template === "theo_doi" ? "Thiếu Điểm lấy cont" : "Thiếu Điểm đi / Kho xuất");
       else if (!pickup.id) errors.push(`Chưa chọn điểm nhận cho "${pickup.raw}"`);
       if (!delivery.raw && !delivery.id) errors.push(template === "theo_doi" ? "Thiếu Điểm giao" : template === "ecount_ck" ? "Thiếu Điểm đến / Kho nhập" : "Thiếu khách hàng nhận");
@@ -301,7 +338,9 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
         if (cols.length) warnings.push(`Ảnh đọc chưa chắc: ${cols.join(", ")}. Đối chiếu với ảnh, sửa trong ô dán nếu sai`);
       }
       if (looksScientific(r.so_to_khai)) warnings.push("Số tờ khai bị Excel đổi dạng 1.08E+11: định dạng cột là Text rồi copy lại");
-      return { i, r, customer, pickup, delivery, product, date, cont, qty, method: deliveryMethodOf(r), errors, warnings, group: "" };
+      // Dòng thiếu thông tin hoặc đã sửa tay: mở ô nhập ngay trên dòng để bổ sung
+      const editable = errors.length > 0 || rowEdit.has(i) || rowCust.has(i);
+      return { i, r, customer, pickup, delivery, product, date, cont, qty, method: deliveryMethodOf(r), errors, warnings, group: "", editable };
     });
     // Đánh số đơn: tự gợi ý theo nhóm, người dùng sửa được ô "Đơn" (cùng số = một đơn)
     const nums = new Map<string, number>();
@@ -322,7 +361,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     return out.map((x) => ({ ...x, orderNo: no.get(x.i) ?? null }));
     // pick đọc manual + matchers
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter]);
+  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter, rowEdit, rowCust]);
 
   const errorCount = rows.filter((x) => x.errors.length).length;
   const chosen = rows.filter((x) => !x.errors.length && !skip.has(x.i));
@@ -434,6 +473,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
         setManual(new Map());
         setRemember(new Set());
         setRowLoc(new Map());
+        resetRowEdits();
       }
     });
   };
@@ -778,6 +818,12 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
             <p className="text-xs text-muted-foreground">
               Sửa số ở cột &quot;Đơn&quot; để chia đơn: các dòng cùng số gộp thành một đơn, khác số thành đơn riêng (VD 1, 2, 3 = 3 đơn; 1, 1, 2 = 2 đơn).
             </p>
+            {errorCount ? (
+              <p className="text-xs text-destructive">
+                Dòng tô đỏ còn thiếu thông tin: bổ sung ngay trên dòng (chọn khách hàng trong danh mục; gõ số tờ khai, mã hàng, số lượng kg, số cont, ngày giao rồi bấm ra ngoài
+                hoặc Enter). Đủ thông tin thì dòng tự được chọn để tạo đơn. Phần bổ sung chỉ dùng để tạo đơn, không sửa file Excel và không thêm vào danh mục.
+              </p>
+            ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="max-h-[60vh] overflow-auto rounded-md border">
@@ -859,13 +905,83 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                           />
                         ) : null}
                       </td>
-                      <Cell raw={x.r.phap_nhan} id={x.customer.id} byId={byId} />
-                      <td className="px-2 py-1 font-mono whitespace-nowrap">{groupRef(x.r)}</td>
-                      <Cell raw={x.r.ma_hang} id={x.product.id} byId={byId} codeOnly />
-                      <td className="px-2 py-1 text-right tabular-nums">{x.qty !== null ? x.qty.toLocaleString("en-US") : x.r.so_luong}</td>
+                      {x.editable ? (
+                        <CustomerCell
+                          i={x.i}
+                          id={x.customer.id}
+                          raw={x.r.phap_nhan}
+                          manual={rowCust.has(x.i)}
+                          byId={byId}
+                          onChange={setRowCustomer}
+                        />
+                      ) : (
+                        <Cell raw={x.r.phap_nhan} id={x.customer.id} byId={byId} />
+                      )}
+                      {x.editable ? (
+                        <EditCell
+                          i={x.i}
+                          label={template === "theo_doi" ? "Số tờ khai" : "Số phiếu"}
+                          value={template === "theo_doi" || !x.r.so_phieu ? (x.r.so_to_khai ?? "") : x.r.so_phieu}
+                          edited={rowEdit.get(x.i)?.[template === "theo_doi" || !x.r.so_phieu ? "so_to_khai" : "so_phieu"] !== undefined}
+                          mono
+                          onSave={(v) => setRowField(x.i, template === "theo_doi" || !x.r.so_phieu ? "so_to_khai" : "so_phieu", v)}
+                        />
+                      ) : (
+                        <td className="px-2 py-1 font-mono whitespace-nowrap">{groupRef(x.r)}</td>
+                      )}
+                      {x.editable ? (
+                        <EditCell
+                          i={x.i}
+                          label="Mã hàng"
+                          value={x.r.ma_hang ?? ""}
+                          hint={x.product.id && x.product.id !== RAW_KEEP ? (byId.get(x.product.id)?.code ?? undefined) : undefined}
+                          edited={rowEdit.get(x.i)?.ma_hang !== undefined}
+                          onSave={(v) => setRowField(x.i, "ma_hang", v)}
+                        />
+                      ) : (
+                        <Cell raw={x.r.ma_hang} id={x.product.id} byId={byId} codeOnly />
+                      )}
+                      {x.editable ? (
+                        <EditCell
+                          i={x.i}
+                          label="Số lượng (kg)"
+                          value={x.qty !== null ? x.qty.toLocaleString("en-US") : (x.r.so_luong ?? "")}
+                          edited={rowEdit.get(x.i)?.so_luong !== undefined}
+                          align="right"
+                          inputMode="decimal"
+                          placeholder="VD 24,750"
+                          onSave={(v) => setRowField(x.i, "so_luong", v)}
+                        />
+                      ) : (
+                        <td className="px-2 py-1 text-right tabular-nums">{x.qty !== null ? x.qty.toLocaleString("en-US") : x.r.so_luong}</td>
+                      )}
                       <td className="px-2 py-1 whitespace-nowrap">{x.method}</td>
-                      <td className="px-2 py-1 font-mono whitespace-nowrap">{x.cont}</td>
-                      <td className="px-2 py-1 whitespace-nowrap">{x.date ? dmy(x.date) : x.r.ngay_giao}</td>
+                      {x.editable ? (
+                        <EditCell
+                          i={x.i}
+                          label="Số cont"
+                          value={x.cont || (x.r.so_cont ?? "")}
+                          edited={rowEdit.get(x.i)?.so_cont !== undefined}
+                          mono
+                          upper
+                          placeholder="VD MRSU6378946"
+                          onSave={(v) => setRowField(x.i, "so_cont", v)}
+                        />
+                      ) : (
+                        <td className="px-2 py-1 font-mono whitespace-nowrap">{x.cont}</td>
+                      )}
+                      {x.editable ? (
+                        <EditCell
+                          i={x.i}
+                          label="Ngày giao"
+                          value={x.date ? dmy(x.date) : (x.r.ngay_giao ?? "")}
+                          edited={rowEdit.get(x.i)?.ngay_giao !== undefined}
+                          placeholder="dd/mm/yyyy"
+                          onSave={(v) => setRowField(x.i, "ngay_giao", v)}
+                        />
+                      ) : (
+                        <td className="px-2 py-1 whitespace-nowrap">{x.date ? dmy(x.date) : x.r.ngay_giao}</td>
+                      )}
                       <td className="max-w-48 px-2 py-1 font-medium">{x.pickup.raw || "—"}</td>
                       <PlaceCell i={x.i} role="pickup" id={x.pickup.id} manual={rowLoc.has(`${x.i}|pickup`)} byId={byId} onChange={setRowChoice} />
                       <td className="max-w-48 px-2 py-1 font-medium">{x.delivery.raw || "—"}</td>
@@ -956,6 +1072,99 @@ function PlaceCell({
         onChange={(nv) => onChange(i, role, nv)}
       />
       {v && !manual ? <span className="text-[11px] text-muted-foreground">Tự ghép theo tên, bấm để đổi</span> : null}
+    </td>
+  );
+}
+
+/** Ô khách hàng của một dòng thiếu / chưa ghép: chọn trong danh mục khách hàng (không thêm tên trong file) */
+function CustomerCell({
+  i,
+  id,
+  raw,
+  manual,
+  byId,
+  onChange,
+}: {
+  i: number;
+  id: string | null;
+  raw?: string;
+  manual: boolean;
+  byId: Map<string, CatalogItem>;
+  onChange: (i: number, id: string) => void;
+}) {
+  const v = id && id !== RAW_KEEP ? id : "";
+  return (
+    <td className={cn("min-w-56 px-2 py-1", !v && "bg-destructive/10")} data-customer-cell={i + 1}>
+      <ReferenceSelect
+        key={v}
+        id={`dx-customer-${i}`}
+        refKey="customers"
+        value={v}
+        initialLabel={byId.get(v)?.name ?? ""}
+        invalid={!v}
+        allowQuickCreate={false}
+        onChange={(nv) => onChange(i, nv)}
+      />
+      {raw ? <span className="block text-[11px] text-muted-foreground">Excel: {raw}</span> : null}
+      {v && !manual ? <span className="text-[11px] text-muted-foreground">Tự ghép theo tên, bấm để đổi</span> : null}
+    </td>
+  );
+}
+
+/** Ô gõ bổ sung trên dòng: lưu khi bấm ra ngoài hoặc Enter (không kiểm tra lại sau mỗi phím) */
+function EditCell({
+  i,
+  label,
+  value,
+  edited,
+  hint,
+  mono,
+  upper,
+  align,
+  inputMode,
+  placeholder,
+  onSave,
+}: {
+  i: number;
+  label: string;
+  value: string;
+  edited: boolean;
+  hint?: string;
+  mono?: boolean;
+  upper?: boolean;
+  align?: "right";
+  inputMode?: "decimal";
+  placeholder?: string;
+  onSave: (v: string) => void;
+}) {
+  const save = (el: HTMLInputElement) => {
+    const v = (upper ? el.value.toUpperCase() : el.value).trim();
+    if (v !== value) onSave(v);
+  };
+  return (
+    <td className="px-2 py-1">
+      <input
+        key={value}
+        aria-label={`${label} dòng ${i + 1}`}
+        defaultValue={value}
+        placeholder={placeholder}
+        inputMode={inputMode}
+        maxLength={100}
+        onBlur={(e) => save(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+        className={cn(
+          "h-7 w-32 rounded border bg-background px-1.5",
+          mono && "font-mono",
+          upper && "uppercase",
+          align === "right" && "text-right tabular-nums",
+          !value && "border-destructive",
+          edited && "border-primary",
+        )}
+      />
+      {hint && hint !== value ? <span className="block text-[11px] text-muted-foreground">{hint}</span> : null}
+      {edited ? <span className="block text-[11px] text-primary">Đã bổ sung</span> : null}
     </td>
   );
 }
