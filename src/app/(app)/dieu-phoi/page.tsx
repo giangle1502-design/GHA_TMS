@@ -152,7 +152,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const approvalCount = all.filter((r) => r.dispatch_approval === "pending" || r.dispatch_approval === "rejected").length;
   const pendingAll = (approvalRes.data ?? []) as { id: string; dispatch_approval_request_id: string | null; can_approve_dispatch: boolean }[];
   const myApprovals = pendingAll.filter((r) => r.can_approve_dispatch && r.dispatch_approval_request_id).map((r) => r.dispatch_approval_request_id!);
-  const tableProps = { view, extraColumns: extras.columns, extraValues: extras.values, canAddField: me.permissions.has("fields.configure"), driverAppCarrierIds: driverAppIds };
+  const tableProps = {
+    view,
+    extraColumns: extras.columns,
+    extraValues: extras.values,
+    canAddField: me.permissions.has("fields.configure"),
+    driverAppCarrierIds: driverAppIds,
+    canUpload: me.permissions.has("documents.create"),
+  };
   const counts = Object.fromEntries(SHIPMENT_STATUS.filter((s) => s.value !== "cancelled").map((s) => [s.value, all.filter((r) => r.status === s.value).length]));
   const freeCount = free.filter((v) => v.free_days > 0).length;
   const filtered = Boolean(f.kh || xe || tx || f.pl || f.q || f.adv.length);

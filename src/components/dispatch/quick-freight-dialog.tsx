@@ -17,6 +17,7 @@ import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { PRICING_UNITS } from "@/lib/status";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
+import { ShipmentInputCell } from "@/components/shipments/quick-cells";
 
 type Price = { unitPrice: string; fuelRate: string; surcharge: string };
 type Tab = "customer" | "price" | "carrier";
@@ -91,22 +92,35 @@ export function PricePickButton({ row, onSaved, className }: { row: ShipmentList
 
 /** Ô Đơn giá cước trên bảng Điều phối: số (· % dầu) + nút bảng giá */
 export function FreightPriceCell({ row, editable }: { row: ShipmentListRow; editable: boolean }) {
-  // Giá vừa lưu ở khung Nhập cước: dùng tới khi trang tải lại dữ liệu mới hơn
+  // Giá vừa lưu ở khung Nhập cước / ô gõ: dùng tới khi trang tải lại dữ liệu mới hơn
   const [saved, setSaved] = useState<ShipmentListRow | null>(null);
   const cur = saved && saved.id === row.id && saved.version >= row.version ? { ...row, ...saved } : row;
   const price = Number(cur.unit_price);
-  const text = price ? (
-    <span className="tabular-nums">
-      {formatNumber(price)}
-      {cur.fuel_support_rate !== null ? <span className="text-muted-foreground"> · {formatNumber(cur.fuel_support_rate)}%</span> : null}
-    </span>
-  ) : (
-    <span className="text-amber-700">Chưa có giá</span>
-  );
-  if (!editable || cur.status === "cancelled") return <div className="truncate text-right">{text}</div>;
+  const priceText = price ? <span className="tabular-nums">{formatNumber(price)}</span> : <span className="text-amber-700">Chưa có giá</span>;
+  const fuelText = cur.fuel_support_rate !== null ? <span className="text-muted-foreground tabular-nums">{formatNumber(cur.fuel_support_rate)}%</span> : null;
+  if (!editable || cur.status === "cancelled")
+    return (
+      <div className="truncate text-right">
+        {priceText}
+        {fuelText ? <> · {fuelText}</> : null}
+      </div>
+    );
+  // Gõ thẳng Đơn giá và % hỗ trợ dầu trên dòng; nút bảng giá bên cạnh để lấy giá có sẵn
   return (
-    <div className="flex items-center justify-end gap-1">
-      <div className="truncate">{text}</div>
+    <div className="flex items-center justify-end gap-0.5">
+      <div className="min-w-0 flex-1">
+        <ShipmentInputCell r={cur} field="unit_price" label="Đơn giá cước" display={priceText} editable onSaved={setSaved} />
+      </div>
+      <div className="w-12 shrink-0">
+        <ShipmentInputCell
+          r={cur}
+          field="fuel_support_rate"
+          label="% hỗ trợ dầu"
+          display={fuelText ?? <span className="text-xs text-muted-foreground">% dầu</span>}
+          editable
+          onSaved={setSaved}
+        />
+      </div>
       <PricePickButton row={cur} onSaved={setSaved} />
     </div>
   );

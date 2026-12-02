@@ -15,6 +15,7 @@ import { formatDate, formatDateTime, formatNumber, formatVND } from "@/lib/forma
 import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipmentStatus } from "@/lib/status";
 import { isLate, type ShipmentListRow } from "@/lib/shipments";
 import { PageHeader } from "@/components/layout/page-header";
+import { returnLabel, safeReturnTo } from "@/lib/return-to";
 import { ClosePageButton } from "@/components/layout/close-page-button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -153,13 +154,16 @@ function fmtChange(field: string, v: string | null): string {
 const EXTRA_COLS =
   "receivable_id, pricing_snapshot, cancel_reason, cancelled_at, created_at, created_by, arrived_pickup_at, departed_pickup_at, arrived_delivery_at, completed_at, actual_km, delivery_result, completion_note, expense_declaration, expense_declared_at, photo_skip_reason, pod_photo_required, dispatch_approved_by, dispatch_approved_at, dispatch_approved_on_behalf, carrier_supplier_id, carrier:suppliers(name), vehicle:vehicles!shipments_vehicle_id_fkey(ownership_type, supplier_id, supplier:suppliers(name))";
 
-export default async function Page(props: { params: Promise<{ id: string }> }) {
+type PageProps = { params: Promise<{ id: string }>; searchParams: Promise<{ ve?: string | string[] }> };
+
+export default async function Page(props: PageProps) {
   return withErrorDetail(() => PageInner(props));
 }
 
-async function PageInner({ params }: { params: Promise<{ id: string }> }) {
-  const me = await requirePagePermission("shipments.view", "dispatch.view");
-  const { id } = await params;
+async function PageInner({ params, searchParams }: PageProps) {
+  const [me, { id }, sp] = await Promise.all([requirePagePermission("shipments.view", "dispatch.view"), params, searchParams]);
+  // Mở từ Điều phối: Đóng quay về đúng Điều phối (bộ lọc, tab đang xem)
+  const ve = safeReturnTo(sp.ve);
   if (!isUuid(id)) notFound();
   const supabase = await createClient();
   const canExpenses = me.permissions.has("expenses.view");
@@ -334,10 +338,10 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
   return (
     <>
       {editRev !== null && s.status !== "cancelled" ? <ShipmentEditLock shipmentId={s.id} rev={editRev} /> : null}
-      <Link href="/chuyen-xe" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> Quản lý chuyến xe
+      <Link href={ve ?? "/chuyen-xe"} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="size-4" /> {ve ? returnLabel(ve) : "Quản lý chuyến xe"}
       </Link>
-      <ClosePageButton fallbackHref="/chuyen-xe" />
+      <ClosePageButton fallbackHref="/chuyen-xe" returnHref={ve} />
       <PageHeader
         title={`Chuyến ${s.shipment_code}`}
         description={

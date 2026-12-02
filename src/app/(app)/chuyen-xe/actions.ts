@@ -35,10 +35,11 @@ export async function updateShipmentField(
     const parsed = EDITABLE[field].safeParse(field === "notes" ? (value === "" ? null : value) : value);
     if (!parsed.success) throw new ActionError(parsed.error.issues[0]?.message ?? "Giá trị không hợp lệ.");
     const supabase = await createClient();
-    const { data: cur, error: curErr } = await supabase.from("shipments").select("status, fuel_support_base").eq("id", id).maybeSingle();
+    const { data: cur, error: curErr } = await supabase.from("shipments").select("status, fuel_support_base, receivable_id").eq("id", id).maybeSingle();
     if (curErr) throw curErr;
     if (!cur) throw new ActionError("Không tìm thấy chuyến.");
     if (field !== "notes" && LOCKED_STATUSES.includes(cur.status)) throw new ActionError("Chuyến đã hủy, không sửa được giá.");
+    if (field !== "notes" && cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá (hủy phiếu công nợ trước).");
     const patch: Record<string, unknown> = { [field]: parsed.data };
     // Nhập tỷ lệ hỗ trợ dầu cho chuyến chưa có cơ sở tính: mặc định tính trên doanh thu cước
     if (field === "fuel_support_rate") {

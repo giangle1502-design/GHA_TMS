@@ -282,6 +282,7 @@ export function OrderForm({
   canCreate = true,
   canCancelTrips = false,
   closeHref,
+  returnTo,
   podPhotoDefault = true,
   duplicateOf,
   stock,
@@ -306,6 +307,8 @@ export function OrderForm({
   canCancelTrips?: boolean;
   /** Nút Đóng: quay lại trang trước (không lưu) */
   closeHref?: string;
+  /** Sửa đơn mở từ Điều phối: lưu xong quay về trang này (giữ bộ lọc) thay vì trang đơn hàng */
+  returnTo?: string;
   canCreatePriceList: boolean;
   /** Trường bổ sung do người dùng tự thêm cho đơn hàng / chuyến */
   orderFields: FieldDef[];
@@ -451,7 +454,7 @@ export function OrderForm({
       const extra = [r.data.created ? `thêm ${r.data.created} chuyến` : "", r.data.cancelled ? `hủy ${r.data.cancelled} chuyến` : ""].filter(Boolean).join(", ");
       toast.success(`Đã lưu đơn ${e.code}${extra ? ` (${extra})` : ""}.`);
       if (r.data.warning) toast.warning(r.data.warning, { duration: 15000 });
-      router.push(`/dieu-phoi/don-hang/${e.id}`);
+      router.push(returnTo ?? `/dieu-phoi/don-hang/${e.id}`);
       router.refresh();
     });
   }
