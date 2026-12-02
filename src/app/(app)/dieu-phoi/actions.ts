@@ -711,6 +711,78 @@ export async function setShipment3plPlate(input: z.input<typeof plate3plSchema>)
   }, input.plate.trim() ? "Đã lưu số xe 3PL." : "Đã bỏ số xe, giữ nhà xe 3PL.");
 }
 
+const carrier3plSchema = z.object({ shipmentId: uuid, supplierId: uuid });
+
+/**
+ * Chọn / đổi nhà xe 3PL ngay trên dòng Điều phối. Chuyến đang có số xe, tài xế 3PL thì giữ lại và chuyển sang nhà xe mới;
+ * chuyến đang chạy xe nội bộ (hoặc chưa phân công) thì chỉ lưu nhà xe, số xe nhập sau (quy tắc 3PL trước, số xe sau).
+ */
+export async function setShipmentCarrier3pl(input: z.input<typeof carrier3plSchema>): Promise<ActionResult> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    const p = carrier3plSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("shipment_3pl_info", { p_shipment_id: d.shipmentId });
+    if (error) throw error;
+    const info = data as Shipment3plInfo | null;
+    if (info?.supplier_id === d.supplierId) return;
+    const keep = info?.is_3pl && (info.plate || info.driver_name || info.driver_phone);
+    if (!keep) await saveCarrierOnly(supabase, d.shipmentId, d.supplierId);
+    else {
+      const { data: s } = await supabase.from("shipments").select("status").eq("id", d.shipmentId).maybeSingle();
+      if (!s || !ASSIGNABLE.includes(s.status as string)) throw new ActionError("Chỉ đổi nhà xe 3PL khi chuyến chưa chạy (Nháp, Chờ tài xế nhận, Tài xế đã nhận).");
+      const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
+        p_shipment_id: d.shipmentId,
+        p_supplier_id: d.supplierId,
+        p_plate: info.plate || null,
+        p_driver_name: info.driver_name || null,
+        p_driver_phone: info.driver_phone || null,
+        p_national_id: info.national_id || null,
+        p_license_no: info.license_no || null,
+      });
+      if (e2) throw e2;
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+  }, "Đã lưu nhà xe 3PL.");
+}
+
+const driver3plSchema = z.object({ shipmentId: uuid, driverName: z.string().trim().max(150), driverPhone: z.string().trim().max(20).optional() });
+
+/** Gõ tên (và SĐT) tài xế 3PL ngay trên dòng Điều phối; giữ nhà xe, số xe đang ghi */
+export async function setShipment3plDriver(input: z.input<typeof driver3plSchema>): Promise<ActionResult> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    const p = driver3plSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("shipment_3pl_info", { p_shipment_id: d.shipmentId });
+    if (error) throw error;
+    const info = data as Shipment3plInfo | null;
+    if (!info?.supplier_id) throw new ActionError("Chuyến chưa chỉ định nhà xe 3PL: chọn ở cột Nhà xe 3PL trước.");
+    const plate = info.is_3pl ? info.plate : null;
+    const phone = d.driverPhone ?? (info.is_3pl ? info.driver_phone : null);
+    if (!plate && !d.driverName && !phone) await saveCarrierOnly(supabase, d.shipmentId, info.supplier_id);
+    else {
+      const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
+        p_shipment_id: d.shipmentId,
+        p_supplier_id: info.supplier_id,
+        p_plate: plate || null,
+        p_driver_name: d.driverName || null,
+        p_driver_phone: phone || null,
+        p_national_id: info.is_3pl ? info.national_id || null : null,
+        p_license_no: info.is_3pl ? info.license_no || null : null,
+      });
+      if (e2) throw e2;
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+  }, "Đã lưu tài xế 3PL.");
+}
+
 /** Khách thanh toán mặc định trong hồ sơ khách hàng, để tự điền vào đơn hàng */
 export async function customerDefaultPayer(customerId: string): Promise<ActionResult<{ id: string; label: string } | null>> {
   return runAction(async () => {

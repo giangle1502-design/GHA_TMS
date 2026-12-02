@@ -43,6 +43,7 @@ import { DeliveryDaysCell } from "./delivery-days-cell";
 import { DriverPayCell } from "./driver-pay-cell";
 import { FreightPriceCell, QuickFreightButton } from "./quick-freight-dialog";
 import { ContainerNoCell } from "./container-no-cell";
+import { Carrier3plCell, Driver3plCell } from "./carrier-cells";
 import { VehiclePlateCell } from "./vehicle-plate-cell";
 import { CancelDialog, DeleteCancelledButton, RestoreShipmentButton } from "./cancel-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
@@ -495,7 +496,8 @@ export function DispatchTable({
           const head = groupHead(r);
           // Gõ / chọn trực tiếp trên dòng (dòng gộp nhiều đơn: sửa ở từng chuyến, mở chi tiết chuyến)
           const edit = canAssign && !grouped && r.status !== "cancelled";
-          const refField = REF_COLS[c.key];
+          // Tài xế chuyến 3PL: gõ tên (ô Driver3plCell), không chọn trong danh mục tài xế công ty
+          const refField = c.key === "driver_name" && r.carrier_supplier_id ? undefined : REF_COLS[c.key];
           const def = c.key.startsWith("cf_") ? extraDefs.get(c.key) : undefined;
           return refField && !grouped ? (
             <ShipmentRefCell r={r} field={refField} display={c.render(r, now)} editable={edit && (refField !== "driver_id" || !r.carrier_supplier_id)} />
@@ -531,6 +533,10 @@ export function DispatchTable({
                 />
               ) : null}
             </>
+          ) : c.key === "carrier_name" && !grouped ? (
+            <Carrier3plCell r={r} editable={edit} />
+          ) : c.key === "driver_name" && !grouped && r.carrier_supplier_id ? (
+            <Driver3plCell r={r} editable={edit} />
           ) : c.key === "actions" ? (
             <PerTrip r={r}>
               {(m) => <Actions r={m} canAssign={canAssign} canCancel={canCancel} canDelete={canDelete} canFillDriver={fillDriver} canUpload={canUpload} driverAppCarrierIds={driverAppCarrierIds} />}
@@ -949,6 +955,10 @@ function vehicleDriverCell(r: ShipmentListRow, editable: boolean) {
       {editable && !r.carrier_supplier_id && ASSIGNABLE_STATUSES.includes(r.status) ? (
         <div className="-ml-1 text-xs text-muted-foreground">
           <ShipmentRefCell r={r} field="driver_id" display={r.driver_name ?? "Chọn tài xế"} editable />
+        </div>
+      ) : editable && r.carrier_supplier_id ? (
+        <div className="-ml-1 text-xs text-muted-foreground">
+          <Driver3plCell r={r} editable />
         </div>
       ) : r.driver_id ? (
         <div className="truncate text-xs text-muted-foreground">{r.driver_name}</div>
