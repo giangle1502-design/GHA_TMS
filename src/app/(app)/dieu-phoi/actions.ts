@@ -1792,6 +1792,7 @@ const quickEditSchema = z.discriminatedUnion("field", [
   z.object({ field: z.enum(["vehicle_type_id", "empty_return_location_id", "offroute_return_location_id"]), shipmentId: uuid, version: z.number().int(), value: uuid.or(z.literal("")) }),
   z.object({ field: z.literal("driver_id"), shipmentId: uuid, version: z.number().int(), value: uuid }),
   z.object({ field: z.literal("pricing_unit"), shipmentId: uuid, version: z.number().int(), value: z.enum(["trip", "km", "ton"]) }),
+  z.object({ field: z.literal("trip_order"), shipmentId: uuid, version: z.number().int(), value: z.number().int().min(1, "Thứ tự chuyến từ 1 đến 99").max(99, "Thứ tự chuyến từ 1 đến 99").nullable() }),
 ]);
 export type QuickEditInput = z.input<typeof quickEditSchema>;
 
@@ -1865,6 +1866,8 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
         throw new ActionError("Ngày giao dự kiến không được trước ngày nhận hàng.");
     } else if (d.field === "empty_return_location_id" || d.field === "offroute_return_location_id") {
       patch[d.field] = d.value || null;
+    } else if (d.field === "trip_order") {
+      patch.trip_order = d.value;
     } else if (d.field === "pricing_unit") {
       if (c.receivable_id) throw new ActionError("Chuyến đã lập công nợ: không sửa được giá (hủy phiếu công nợ trước).");
       patch.pricing_unit = d.value;

@@ -512,6 +512,10 @@ export function DispatchTable({
                 </div>
               ) : null}
             </>
+          ) : c.key === "trip_order" && !grouped ? (
+            <ShipmentInputCell r={r} field="trip_order" label="Thứ tự chuyến" display={r.trip_order ? formatNumber(r.trip_order) : null} editable={edit} />
+          ) : c.key === "quantity" && !grouped ? (
+            <ShipmentInputCell r={r} field="quantity" label="Số lượng" display={formatNumber(r.quantity)} editable={edit} />
           ) : c.key === "notes" && !grouped ? (
             <ShipmentInputCell r={r} field="notes" label="Ghi chú" display={r.notes} editable={edit} />
           ) : def && !grouped ? (
