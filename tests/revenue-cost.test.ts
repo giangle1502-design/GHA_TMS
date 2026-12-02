@@ -67,6 +67,13 @@ describe("Nhập doanh thu và chi phí", () => {
     expect(rcLock(row({ feeLock: "Đã lập công nợ", billed: true }), "feeref:f2")).toMatch(/chưa có phí/);
     expect(rcLock(row({ cancelled: true, feeLock: "Chuyến đã hủy" }), "feeref:f1")).toMatch(/hủy/);
   });
+  it("số cont, điểm hạ rỗng: ô chữ, khóa khi hủy hoặc xe ghép nhiều cont", () => {
+    expect(rcText(row({ containerNo: "ABCU1234567" }), "cont")).toBe("ABCU1234567");
+    expect(rcText(row({ emptyReturn: "TP-MT DEPOT" }), "emptyret")).toBe("TP-MT DEPOT");
+    expect(rcLock(row(), "emptyret")).toBe("");
+    expect(rcLock(row({ containerNo: "A1, B2" }), "cont")).toMatch(/nhiều cont/);
+    expect(rcLock(row({ cancelled: true }), "cont")).toMatch(/hủy/);
+  });
   it("số HĐ 3PL: nhà xe cần có công nợ, chi hộ cần có dòng chi hộ", () => {
     expect(rcLock(row(), "c3inv")).toMatch(/nội bộ/);
     expect(rcLock(row({ is3pl: true }), "c3inv")).toMatch(/Cước trả 3PL trước/);

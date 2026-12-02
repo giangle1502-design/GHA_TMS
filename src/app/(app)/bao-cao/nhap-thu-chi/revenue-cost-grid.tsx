@@ -11,7 +11,7 @@ import { QuickFreightDialog } from "@/components/dispatch/quick-freight-dialog";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
-import { findRevenueCostRows, saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
+import { findRevenueCostRows, matchDepotNames, saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
 import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
@@ -143,11 +143,24 @@ export function RevenueCostGrid({
         key: "container_no",
         label: "Số cont",
         width: 125,
-        hint: "Số cont của chuyến (sửa ở Điều phối / Quản lý chuyến). File Excel nhập lại khớp theo Mã chuyến; dòng không có Mã chuyến thì khớp theo Số cont",
+        hint: "Số cont của chuyến. Bấm ô để sửa; nhập được cả qua Excel. File Excel nhập lại khớp theo Mã chuyến; dòng không có Mã chuyến thì khớp theo Số cont",
+        edit: "cont",
         value: (r) => r.containerNo,
-        render: (r) => <span className="font-mono text-xs">{r.containerNo}</span>,
+        render: function ContCell(r: RcRow) {
+          return <TextCell row={r} field="cont" editable={canEdit} />;
+        },
       },
-      { key: "empty_return", label: "Điểm hạ rỗng", width: 160, hint: "Nơi trả rỗng / hạ cont, để đối chiếu phí hạ", value: (r) => r.emptyReturn },
+      {
+        key: "empty_return",
+        label: "Điểm hạ rỗng",
+        width: 170,
+        hint: "Nơi trả rỗng / hạ cont. Gõ tên điểm có trong danh mục (hoặc tên gọi khác đã lưu); tên không có trong danh mục sẽ báo, không tự thêm",
+        edit: "emptyret",
+        value: (r) => r.emptyReturn,
+        render: function DepotCell(r: RcRow) {
+          return <TextCell row={r} field="emptyret" editable={canEdit} />;
+        },
+      },
       { key: "driver", label: "Tài xế", width: 140, value: (r) => r.driver, defaultHidden: true },
       { key: "carrier", label: "Nhà xe 3PL", width: 150, value: (r) => r.carrier || (r.is3pl ? "(chưa chọn)" : "") },
       {
@@ -476,7 +489,7 @@ function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editab
         aria-label={`Số hóa đơn chuyến ${row.code}`}
         value={val}
         maxLength={100}
-        placeholder="Ví dụ: 0001234"
+        placeholder={field === "emptyret" ? "Tên điểm hạ rỗng" : field === "cont" ? "Ví dụ: TGHU1234567" : "Ví dụ: 0001234"}
         onFocus={(e) => e.target.select()}
         onChange={(e) => setVal(e.target.value)}
         onBlur={() => {
@@ -575,7 +588,7 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
   const ws = wb.addWorksheet("Doanh thu chi phi");
   ws.addRow([name.title]).font = { bold: true, size: 13 };
   ws.addRow([
-    "Chỉ sửa số ở các cột tô vàng có dấu ✎ rồi lưu file, vào màn hình Nhập doanh thu và chi phí bấm Nhập Excel. Giữ nguyên cột Mã chuyến, Số cont và dòng tiêu đề (dòng không có Mã chuyến sẽ khớp theo Số cont). Xóa trống ô = bỏ khoản đó.",
+    "Chỉ sửa ở các cột tô vàng có dấu ✎ (Điểm hạ rỗng gõ đúng tên trong danh mục) rồi lưu file, vào màn hình Nhập doanh thu và chi phí bấm Nhập Excel. Giữ nguyên cột Mã chuyến, Số cont và dòng tiêu đề (dòng không có Mã chuyến sẽ khớp theo Số cont). Xóa trống ô = bỏ khoản đó.",
   ]).font = { italic: true, color: { argb: "FF7F6000" } };
   ws.addRow([]);
   const border = { top: { style: "thin" as const }, bottom: { style: "thin" as const }, left: { style: "thin" as const }, right: { style: "thin" as const } };
@@ -619,7 +632,7 @@ async function exportXlsx(name: { filename: string; title: string }, cols: Col[]
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-type PreviewChange = RcChange & { label: string; before: number | string | null; percent: boolean };
+type PreviewChange = RcChange & { label: string; before: number | string | null; percent: boolean; line?: number; display?: string };
 type Preview = { file: string; rows: number; changes: PreviewChange[]; problems: { line: number; code: string; text: string }[]; columns: string[] };
 
 function cellNumber(v: unknown, percent: boolean): number | null | "bad" {
@@ -729,7 +742,9 @@ async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<
         if (cellText === before) continue;
         // Excel tự bỏ số 0 đầu (00006460 → 6460): coi như không đổi
         if (/^\d+$/.test(cellText) && /^0+\d+$/.test(before) && before.replace(/^0+/, "") === cellText.replace(/^0+/, "")) continue;
-        if (cellText.length > 100) {
+        if (f === "cont" && normCont(cellText) === normCont(before)) continue;
+        if (f === "emptyret" && fold(cellText).replace(/[^a-z0-9]/g, "") === fold(before).replace(/[^a-z0-9]/g, "")) continue;
+        if (cellText.length > (f === "emptyret" ? 300 : 100)) {
           problems.push({ line: i, code, text: `${c.label}: quá 100 ký tự` });
           continue;
         }
@@ -740,7 +755,7 @@ async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<
           problems.push({ line: i, code, text: `${c.label}: ${lock} (bỏ qua)` });
           continue;
         }
-        changes.push({ shipmentId: r.id, code: r.code, field: f, value: cellText || null, label: c.label, before: before || null, percent: false });
+        changes.push({ shipmentId: r.id, code: r.code, field: f, value: cellText || null, label: c.label, before: before || null, percent: false, line: i });
         continue;
       }
       const percent = Boolean(c.percent);
@@ -764,6 +779,23 @@ async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<
       if (f === "c3pass" && v && !r.c3.lock.pass) added.add("c3passref");
       if (f === "c3price" && v) added.add("c3inv");
       changes.push({ shipmentId: r.id, code: r.code, field: f, value: v === null ? null : Math.round(v * 100) / 100, label: c.label, before, percent });
+    }
+  }
+  // Điểm hạ rỗng: ghép tên với danh mục ngay ở bước xem trước; tên không khớp thì báo, không ghi
+  const depotNames = [...new Set(changes.filter((c) => c.field === "emptyret" && c.value).map((c) => String(c.value)))];
+  if (depotNames.length) {
+    const res = await matchDepotNames(depotNames);
+    if (!res.ok) throw new Error(res.error);
+    const m = res.data ?? {};
+    for (let i = changes.length - 1; i >= 0; i--) {
+      const c = changes[i];
+      if (c.field !== "emptyret" || !c.value) continue;
+      const hit = m[String(c.value)];
+      if (!hit || "error" in hit) {
+        problems.push({ line: c.line ?? 0, code: c.code, text: hit && "error" in hit ? hit.error : `Không thấy điểm hạ rỗng "${c.value}"` });
+        changes.splice(i, 1);
+      } else if (fold(hit.name) === fold(String(c.before ?? ""))) changes.splice(i, 1);
+      else c.display = hit.name === c.value ? hit.name : `${c.value} → ${hit.name}`;
     }
   }
   return { file: file.name, rows: count, changes, problems, columns: [...map.values()].map((c) => c.label) };
@@ -838,7 +870,7 @@ function ImportPreview({ preview, onClose }: { preview: Preview; onClose: () => 
                   <td className="px-2 py-1">{c.code}</td>
                   <td className="px-2 py-1">{c.label}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted-foreground">{fmt(c.before, c.percent)}</td>
-                  <td className="px-2 py-1 text-right font-medium tabular-nums">{fmt(c.value, c.percent)}</td>
+                  <td className="px-2 py-1 text-right font-medium tabular-nums">{c.display ?? fmt(c.value, c.percent)}</td>
                   {results ? <td className="px-2 py-1 text-destructive">{(c as { error?: string }).error}</td> : null}
                 </tr>
               ))}
