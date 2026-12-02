@@ -306,3 +306,32 @@ async function saveCarrier(supabase: Sb, id: string, list: Ch[]) {
   });
   if (error) throw error;
 }
+
+/**
+ * Tìm các dòng theo Mã chuyến / Số cont trong TOÀN BỘ dữ liệu (không phụ thuộc khoảng ngày đang xem),
+ * dùng khi Nhập Excel: file tháng trước vẫn nhập được dù bảng đang xem tháng này.
+ */
+export async function findRevenueCostRows(input: { codes: string[]; conts: string[] }): Promise<ActionResult<RcRow[]>> {
+  return runAction(async () => {
+    const me = await requirePermission("shipments.update", "dispatch.update", "receivables.create");
+    if (!me.permissions.has("carriers.view")) throw new ActionError("Bạn không có quyền xem chi phí.");
+    const clean = (a: unknown, max: number) =>
+      [...new Set((Array.isArray(a) ? a : []).map((x) => String(x ?? "").trim()).filter((x) => x && x.length <= 60 && /^[\p{L}\p{N} ._\/-]+$/u.test(x)))].slice(0, max);
+    const codes = clean(input?.codes, 5000);
+    const conts = clean(input?.conts, 3000).map((x) => x.toUpperCase().replace(/[\s\-._/]/g, "")).filter((x) => x.length >= 4);
+    if (!codes.length && !conts.length) return [];
+    const supabase = await createClient();
+    const parts = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+    const [byCode, byCont] = await Promise.all([
+      Promise.all(parts(codes, 150).map((p) => supabase.from("shipments").select("id").in("shipment_code", p))),
+      Promise.all(parts(conts, 40).map((p) => supabase.from("shipments").select("id").or(p.map((c) => `container_no.ilike.*${c}*`).join(",")))),
+    ]);
+    const ids = new Set<string>();
+    for (const r of [...byCode, ...byCont]) {
+      if (r.error) throw r.error;
+      for (const x of r.data ?? []) ids.add(x.id as string);
+    }
+    if (ids.size > 5000) throw new ActionError("File có quá nhiều chuyến (tối đa 5,000): tách file nhỏ hơn.");
+    return loadRevenueCostRows(supabase, [...ids]);
+  });
+}
