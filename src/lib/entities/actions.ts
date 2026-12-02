@@ -5,7 +5,7 @@ import { ActionError, requirePermission, runAction, type ActionResult } from "@/
 import { ENTITIES } from "./definitions";
 import { entityAccess } from "./access";
 import { effectiveFields, isUuid, rowLabel, splitCustom, validateRecord } from "./record";
-import { loadCustomFields, sanitizeSearch, visibleCustomRows } from "./server";
+import { loadCustomFields, loadRecord, sanitizeSearch, visibleCustomRows } from "./server";
 import { assertActiveRefs } from "./active-check";
 import type { EntityDef, TableViewConfig } from "./types";
 
@@ -253,4 +253,44 @@ export async function getEntityMeta(entityKey: string) {
     const customRows = access.view || access.create ? visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions) : [];
     return { customRows, access };
   });
+}
+
+/** Ô chọn: tải bản ghi để mở hộp Sửa ngay tại chỗ (không phải vào danh mục) */
+export async function loadRecordForEdit(entityKey: string, id: string) {
+  return runAction(async () => {
+    const { entity, me, access, supabase } = await context(entityKey);
+    if (!access.update) throw new ActionError("Bạn không có quyền sửa.");
+    if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
+    const customRows = visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions);
+    const { record, refLabels } = await loadRecord(supabase, entity, customRows, id);
+    if (!record) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền xem.");
+    return { record, refLabels };
+  });
+}
+
+/** Giá trị "ngừng sử dụng" của danh mục (ẩn khỏi ô chọn), null nếu danh mục không có trạng thái */
+function inactiveValue(entity: EntityDef): string | boolean | null {
+  const af = entity.activeFilter;
+  if (!af) return null;
+  if (typeof af.value === "boolean") return !af.value;
+  const f = entity.fields.find((x) => x.key === af.col);
+  return f?.options?.some((o) => o.value === "inactive") ? "inactive" : null;
+}
+
+/** Ngừng sử dụng (ẩn khỏi ô chọn, giữ lịch sử) — dùng khi bản ghi đã được chuyến/đơn dùng nên không xóa được */
+export async function archiveRecord(entityKey: string, id: string, revalidate?: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { entity, access, supabase } = await context(entityKey);
+    if (!access.update) throw new ActionError("Bạn không có quyền sửa.");
+    if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
+    const v = inactiveValue(entity);
+    if (v === null || !entity.activeFilter) throw new ActionError("Danh mục này không có trạng thái ngừng sử dụng.");
+    const pk = entity.pk ?? "id";
+    let q = supabase.from(entity.table).update({ [entity.activeFilter.col]: v }).eq(pk, id);
+    for (const [k, val] of Object.entries(entity.fixed ?? {})) q = q.eq(k, val);
+    const { data, error } = await q.select(pk);
+    if (error) throw error;
+    if (!data?.length) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền sửa.");
+    if (revalidate) revalidatePath(revalidate);
+  }, "Đã ngừng sử dụng, mục này không còn hiện trong danh sách chọn.");
 }
