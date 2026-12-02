@@ -108,6 +108,18 @@ export function RevenueCostGrid({
       };
     };
     const c3 = (key: string, label: string, edit: RcField, hint: string, extra: Partial<Col> = {}) => editCol(key, label, edit, "cost", hint, extra);
+    const c3Text = (key: string, label: string, edit: RcField, hint: string): Col => ({
+      key,
+      label,
+      width: 140,
+      tone: "cost",
+      hint,
+      edit,
+      value: (r) => rcText(r, edit),
+      render: function C3RefCell(r: RcRow) {
+        return r.is3pl ? <TextCell row={r} field={edit} editable={canEdit} /> : <Na />;
+      },
+    });
 
     const out: Col[] = [
       { key: "pickup_at", label: "Ngày nhận", width: 95, kind: "date", value: (r) => r.pickupAt.slice(0, 10), render: (r) => formatDate(r.pickupAt) },
@@ -154,7 +166,7 @@ export function RevenueCostGrid({
     ];
     for (const t of feeCols.filter((t) => t.role === "freight")) out.push(feeCol(t, !t.used));
     out.push(calc("transport_total", "Tổng cước", "rev", "Đơn giá × SL × (1 + % dầu) + phụ phí + phí nhóm Phí vận chuyển", (r) => r.transportTotal));
-    for (const t of feeCols.filter((t) => t.role !== "freight" && t.role !== "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.refUsed));
+    for (const t of feeCols.filter((t) => t.role !== "freight" && t.role !== "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
     // Phí chi hộ (nâng, hạ, cược cont…) kèm số hóa đơn để gửi khách
     for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
     out.push({
@@ -186,8 +198,8 @@ export function RevenueCostGrid({
         render: (r) => (r.is3pl ? money(r.c3.freight) : <Na />),
       }),
       c3("c3_pass", "Chi hộ trả 3PL", "c3pass", "Nâng, hạ… nhà xe 3PL trả thay. Không trừ lời/lỗ vì đã thu lại khách"),
-      { key: "c3_pass_ref", label: "Số HĐ chi hộ 3PL", width: 140, tone: "cost", hint: "Số hóa đơn các khoản chi hộ nhà xe 3PL trả thay (sửa ở khung Chi phí 3PL)", value: (r) => r.c3PassRef, defaultHidden: true },
-      { key: "c3_invoice", label: "Số HĐ nhà xe 3PL", width: 140, tone: "cost", hint: "Số hóa đơn nhà xe 3PL xuất cho GHA (công nợ phải trả)", value: (r) => r.c3Invoice, defaultHidden: true },
+      c3Text("c3_pass_ref", "Số HĐ chi hộ 3PL", "c3passref", "Số hóa đơn khoản chi hộ nhà xe 3PL trả thay. Bấm ô để gõ (cần có số Chi hộ trả 3PL trước)"),
+      c3Text("c3_invoice", "Số HĐ nhà xe 3PL", "c3inv", "Số hóa đơn nhà xe 3PL xuất cho GHA (công nợ phải trả). Bấm ô để gõ (cần có Cước trả 3PL trước)"),
       c3("c3_other", "Chi phí khác trả 3PL", "c3other", "Neo xe, vé… trả nhà xe 3PL (không gồm bốc xếp). Trừ vào lời/lỗ", { defaultHidden: true }),
       calc("c3_loading", "Chi bốc xếp", "cost", "Bốc xếp trả đơn vị bốc xếp (nhập ở nút Nhập cước → Chi phí 3PL, hoặc trang Bốc xếp 3PL)", (r) => r.c3.loading || null),
       calc("exp", "Chi phí chuyến", "cost", "Chi phí chuyến đã duyệt (ứng tiền, chi phí tài xế). Số trong ngoặc là khoản chờ duyệt", (r) => r.expApproved || null, {
@@ -449,8 +461,8 @@ function TextCell({ row, field, editable }: { row: RcRow; field: RcField; editab
   const lock = feeState && feeState.status !== "error" && feeState.value ? rcLock({ ...row, fees: { ...row.fees, [field.slice(7)]: row.fees[field.slice(7)] ?? { amount: 1, ref: "" } } }, field) : rcLock(row, field);
   if (!editable || lock)
     return (
-      <div className="truncate" title={text || lock || undefined}>
-        {text}
+      <div className={cn("truncate", !text && lock && "cursor-help text-xs text-muted-foreground/60")} title={[text, lock].filter(Boolean).join(" · ") || undefined}>
+        {text || (lock && editable ? "—" : "")}
       </div>
     );
   function commit() {
@@ -700,7 +712,9 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
           continue;
         }
         const lock = rcLock(r, f);
-        if (lock && !(added.has(f.slice(7)) && !r.feeLock && !r.fees[f.slice(7)])) {
+        // Số tiền vừa thêm trong cùng file (phí, chi hộ 3PL, cước 3PL) thì số HĐ của nó ghi được
+        const addedNow = f.startsWith("feeref:") ? added.has(f.slice(7)) && !r.feeLock && !r.fees[f.slice(7)] : r.is3pl && !r.cancelled && added.has(f);
+        if (lock && !addedNow) {
           problems.push({ line: i, code, text: `${c.label}: ${lock} (bỏ qua)` });
           continue;
         }
@@ -725,6 +739,8 @@ async function readXlsx(file: File, rows: RcRow[], editable: Col[]): Promise<Pre
         continue;
       }
       if (f.startsWith("fee:") && v) added.add(f.slice(4));
+      if (f === "c3pass" && v && !r.c3.lock.pass) added.add("c3passref");
+      if (f === "c3price" && v) added.add("c3inv");
       changes.push({ shipmentId: r.id, code: r.code, field: f, value: v === null ? null : Math.round(v * 100) / 100, label: c.label, before, percent });
     }
   }

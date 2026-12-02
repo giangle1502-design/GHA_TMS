@@ -17,10 +17,12 @@ export type RcField =
   | "c3other" // Chi phí khác trả 3PL (không gồm bốc xếp)
   | `fee:${string}` // Phí thu khách theo loại
   | `feeref:${string}` // Số hóa đơn / chứng từ của phí thu khách (chữ)
-  | "invoice"; // Số hóa đơn cước GHA xuất cho khách (shipments.invoice_no, chữ)
+  | "invoice" // Số hóa đơn cước GHA xuất cho khách (shipments.invoice_no, chữ)
+  | "c3inv" // Số HĐ nhà xe 3PL xuất cho GHA (payables.invoice_no, chữ)
+  | "c3passref"; // Số HĐ khoản chi hộ 3PL trả thay (dòng chi hộ 3PL, chữ)
 
 /** Ô chữ (số hóa đơn), các ô còn lại là số */
-export const isTextField = (f: RcField) => f === "invoice" || f.startsWith("feeref:");
+export const isTextField = (f: RcField) => f === "invoice" || f === "c3inv" || f === "c3passref" || f.startsWith("feeref:");
 
 /** Một thay đổi gửi lên máy chủ: ghi vào chuyến đầu (đại diện) của dòng */
 export type RcChange = { shipmentId: string; code: string; field: RcField; value: number | string | null };
@@ -47,6 +49,8 @@ export type RcRow = {
   carrier: string;
   is3pl: boolean;
   billed: boolean;
+  /** Chuyến đã hủy */
+  cancelled: boolean;
   quantity: number;
   pricingUnit: string;
   unitPrice: number;
@@ -67,6 +71,8 @@ export type RcRow = {
   /** Số HĐ nhà xe 3PL (công nợ phải trả) và số HĐ của các khoản chi hộ 3PL */
   c3Invoice: string;
   c3PassRef: string;
+  /** Đã có công nợ phải trả nhà xe 3PL (để gắn số HĐ nhà xe) */
+  c3HasPayable: boolean;
   c3: {
     price: number | null;
     fuel: number | null;
@@ -88,6 +94,8 @@ export type RcRow = {
 /** Số HĐ của phí thu khách (ô chữ) */
 export function rcText(r: RcRow, f: RcField): string {
   if (f === "invoice") return r.invoiceNo;
+  if (f === "c3inv") return r.c3Invoice;
+  if (f === "c3passref") return r.c3PassRef;
   return r.fees[f.slice(7)]?.ref ?? "";
 }
 
@@ -115,10 +123,15 @@ export function rcLock(r: RcRow, f: RcField): string {
   if (f === "invoice") return r.invoiceLock;
   if (f.startsWith("fee:")) return r.feeLock || r.fees[f.slice(4)]?.lock || "";
   if (f.startsWith("feeref:")) {
+    // Số HĐ là chữ, không đổi tiền: sửa được cả khi chuyến đã lập công nợ (SQL 9048)
+    if (r.cancelled) return "Chuyến đã hủy";
     const x = r.fees[f.slice(7)];
-    return r.feeLock || x?.lock || (x ? "" : "Nhập số tiền phí trước rồi mới nhập số hóa đơn");
+    if (x) return x.lock ?? "";
+    return r.feeLock ? "Chuyến đã lập công nợ và chưa có phí này nên không thêm số HĐ được" : "";
   }
   if (!r.is3pl) return "Xe nội bộ: không có cước trả 3PL";
+  if (f === "c3inv") return r.cancelled ? "Chuyến đã hủy" : r.c3HasPayable ? "" : "Chưa có công nợ nhà xe 3PL: nhập Cước trả 3PL trước";
+  if (f === "c3passref") return r.cancelled ? "Chuyến đã hủy" : r.c3.lock.pass ?? (r.c3.pass ? "" : "Nhập Chi hộ trả 3PL trước rồi mới nhập số HĐ");
   if (f === "c3price" || f === "c3fuel") return r.c3.lock.freight ?? "";
   if (f === "c3pass") return r.c3.lock.pass ?? "";
   return r.c3.lock.other ?? "";

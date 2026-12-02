@@ -17,6 +17,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   carrier: "",
   is3pl: false,
   billed: false,
+  cancelled: false,
   quantity: 1,
   pricingUnit: "trip",
   unitPrice: 2_200_000,
@@ -32,6 +33,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   invoiceLock: "",
   c3Invoice: "",
   c3PassRef: "",
+  c3HasPayable: false,
   c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, lock: {} },
   expApproved: 0,
   expPending: 0,
@@ -59,7 +61,18 @@ describe("Nhập doanh thu và chi phí", () => {
     expect(rcLock(row({ fees: { f1: { amount: 1, ref: "", lock: "Nhiều dòng" } } }), "fee:f1")).toBe("Nhiều dòng");
     expect(rcLock(row({ feeLock: "Chuyến đã hủy" }), "fee:f2")).toBe("Chuyến đã hủy");
     expect(rcLock(row(), "feeref:f1")).toBe("");
-    expect(rcLock(row(), "feeref:f2")).toMatch(/số tiền phí trước/);
+    // Số HĐ nhập được cả khi chưa có phí (tạo dòng 0 đ) và khi đã lập công nợ (nếu đã có phí)
+    expect(rcLock(row(), "feeref:f2")).toBe("");
+    expect(rcLock(row({ feeLock: "Đã lập công nợ", billed: true }), "feeref:f1")).toBe("");
+    expect(rcLock(row({ feeLock: "Đã lập công nợ", billed: true }), "feeref:f2")).toMatch(/chưa có phí/);
+    expect(rcLock(row({ cancelled: true, feeLock: "Chuyến đã hủy" }), "feeref:f1")).toMatch(/hủy/);
+  });
+  it("số HĐ 3PL: nhà xe cần có công nợ, chi hộ cần có dòng chi hộ", () => {
+    expect(rcLock(row(), "c3inv")).toMatch(/nội bộ/);
+    expect(rcLock(row({ is3pl: true }), "c3inv")).toMatch(/Cước trả 3PL trước/);
+    expect(rcLock(row({ is3pl: true, c3HasPayable: true, c3Invoice: "123" }), "c3inv")).toBe("");
+    expect(rcText(row({ c3Invoice: "123" }), "c3inv")).toBe("123");
+    expect(rcLock(row({ is3pl: true }), "c3passref")).toMatch(/Chi hộ trả 3PL trước/);
   });
   it("số hóa đơn: đọc từng phí và gộp", () => {
     const r = row({ fees: { f1: { amount: 1, ref: "0001, 0002" }, f2: { amount: 2, ref: "0002" }, f3: { amount: 3, ref: "" } } });

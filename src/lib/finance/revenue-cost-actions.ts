@@ -4,15 +4,15 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadRevenueCostRows } from "@/lib/finance/revenue-cost";
-import type { RcChange, RcChangeResult, RcField, RcRow } from "@/lib/finance/revenue-cost-types";
+import { isTextField, type RcChange, type RcChangeResult, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 
 const MAX = 100_000_000_000;
 const changeSchema = z.object({
   shipmentId: z.uuid(),
   code: z.string().max(200),
-  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|c3inv|c3passref|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
   value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
-}).refine((c) => (c.field === "invoice" || c.field.startsWith("feeref:") ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
+}).refine((c) => (isTextField(c.field as RcField) ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
 const batchSchema = z.array(changeSchema).min(1, "Chưa có thay đổi nào").max(3000, "Mỗi lần ghi tối đa 3,000 ô");
 
 type Sb = Awaited<ReturnType<typeof createClient>>;
@@ -89,13 +89,34 @@ async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcCha
   };
   const price = list.filter((c) => c.field === "price" || c.field === "fuel");
   const fees = list.filter((c) => c.field.startsWith("fee:") || c.field.startsWith("feeref:"));
-  const carrier = list.filter((c) => c.field.startsWith("c3"));
+  const refs3 = list.filter((c) => c.field === "c3inv" || c.field === "c3passref");
+  const carrier = list.filter((c) => c.field.startsWith("c3") && !refs3.includes(c));
   const inv = list.filter((c) => c.field === "invoice");
   await step(inv, () => saveInvoice(supabase, id, inv[0]));
   await step(price, () => savePrice(supabase, id, price));
   await step(fees, () => saveFees(supabase, id, fees));
   await step(carrier, () => saveCarrier(supabase, id, carrier));
+  // Số HĐ 3PL sau cùng (chi hộ / cước 3PL vừa nhập trong cùng lần thì đã có dòng)
+  for (const c of refs3) await step([c], async () => void (await setRef(supabase, id, c.field === "c3inv" ? "c3inv" : "c3pass", null, c.value)));
   return out;
+}
+
+/** Lỗi "chưa có hàm" khi CSDL chưa chạy SQL 9048 */
+const noFn = (e: { code?: string; message?: string } | null) => Boolean(e && (e.code === "PGRST202" || /set_rc_ref/.test(e.message ?? "")));
+
+/**
+ * Chỉ đổi số hóa đơn (không đổi tiền) qua hàm set_rc_ref (SQL 9048): sửa được cả khi chuyến đã lập công nợ.
+ * Trả false nếu CSDL chưa có hàm (để dùng cách cũ).
+ */
+async function setRef(supabase: Sb, id: string, kind: "fee" | "c3inv" | "c3pass", key: string | null, value: number | string | null): Promise<boolean> {
+  const ref = typeof value === "string" ? value.trim() : "";
+  const { error } = await supabase.rpc("set_rc_ref", { p_shipment_id: id, p_kind: kind, p_key: key, p_ref: ref || null });
+  if (!error) return true;
+  if (noFn(error)) {
+    if (kind === "fee") return false;
+    throw new ActionError("Cần chạy SQL 9048 trên Supabase để nhập số HĐ 3PL trên bảng.");
+  }
+  throw error;
 }
 
 /** Số hóa đơn cước của chuyến (SQL 9042); sửa được cả khi đã lập công nợ */
@@ -128,7 +149,20 @@ async function savePrice(supabase: Sb, id: string, list: Ch[]) {
 }
 
 /** Phí thu khách theo loại: sửa / thêm / bỏ một dòng, giữ nguyên các dòng phí khác */
-async function saveFees(supabase: Sb, id: string, list: Ch[]) {
+async function saveFees(supabase: Sb, id: string, all: Ch[]) {
+  // Số HĐ của phí đã có (không kèm đổi tiền phí đó): ghi riêng, sửa được cả khi đã lập công nợ
+  const amountTypes = new Set(all.filter((c) => c.field.startsWith("fee:")).map((c) => c.field.slice(4)));
+  const refOnly = all.filter((c) => c.field.startsWith("feeref:") && !amountTypes.has(c.field.slice(7)));
+  let list = all;
+  if (refOnly.length) {
+    const { data: have, error: hErr } = await supabase.from("shipment_fees").select("fee_type_id").eq("shipment_id", id).in("fee_type_id", refOnly.map((c) => c.field.slice(7)));
+    if (hErr) throw hErr;
+    const exists = new Set((have ?? []).map((h) => h.fee_type_id as string));
+    const done = new Set<Ch>();
+    for (const c of refOnly) if (exists.has(c.field.slice(7)) && (await setRef(supabase, id, "fee", c.field.slice(7), c.value))) done.add(c);
+    list = all.filter((c) => !done.has(c));
+    if (!list.length) return;
+  }
   const { data, error } = await supabase
     .from("shipment_fees")
     .select("line_no, fee_type_id, amount, note, declaration_type_id, ref_no, quantity, unit_price")

@@ -61,6 +61,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   ]);
   const payInv = new Map<string, string>();
   for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
+  const hasPay = new Set(payLines.map((l) => l.shipment_id));
   const billedIds = new Set(billedLines.filter((b) => b.receivable_id).map((b) => b.id));
   const invoiceOf = new Map(billedLines.filter((b) => b.invoice_no).map((b) => [b.id, b.invoice_no as string]));
   const contOf = new Map(billedLines.filter((b) => b.container_no).map((b) => [b.id, (b.container_no as string).trim()]));
@@ -159,6 +160,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       carrier: g.carrier_name ?? "",
       is3pl: opts.canView3pl && is3pl,
       billed,
+      cancelled,
       quantity: num(g.quantity),
       pricingUnit: g.pricing_unit,
       unitPrice: num(head.unit_price),
@@ -174,6 +176,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       invoiceLock: cancelled ? "Chuyến đã hủy" : members.length > 1 && members.slice(1).some((m) => invoiceOf.get(m.id)) ? MULTI : "",
       c3Invoice: [...new Set(members.map((m) => payInv.get(m.id)).filter(Boolean))].join(", "),
       c3PassRef: [...new Set(pass.map((l) => l.ref_no).filter(Boolean))].join(", "),
+      c3HasPayable: hasPay.has(head.id),
       c3,
       expApproved: e.approved,
       expPending: e.pending,
