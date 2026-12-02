@@ -2,7 +2,9 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, ChevronDown, Loader2 } from "lucide-react";
+import { Check, ChevronDown, Loader2, Plus } from "lucide-react";
+import { loadMeta } from "@/components/entities/reference-select";
+import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { searchReferences, type RefOption } from "@/lib/entities/actions";
@@ -48,6 +50,10 @@ export function VehiclePlateCell({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const router = useRouter();
   const plate = picked && picked.base === r.vehicle_id ? picked.plate : r.plate_number;
+  // Nút "+ Thêm xe nội bộ" ngay trong ô chọn (quy tắc: ô chọn nào cũng thêm mới được)
+  const [meta, setMeta] = useState<Awaited<ReturnType<typeof loadMeta>>>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickName, setQuickName] = useState("");
   const shown = plate ? <span className="font-medium">{plate}</span> : <span className="text-muted-foreground">{empty}</span>;
 
   if (!editable || !CHANGEABLE.includes(r.status))
@@ -106,7 +112,10 @@ export function VehiclePlateCell({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) search(q);
+        if (next) {
+          search(q);
+          if (!meta) loadMeta("vehicles_internal").then(setMeta);
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -150,8 +159,38 @@ export function VehiclePlateCell({
             </li>
           ))}
         </ul>
-        <p className="border-t px-2 py-1.5 text-xs text-muted-foreground">Chỉ xe công ty, giữ tài xế đang phân công. Giao xe 3PL hoặc đổi tài xế: bấm Đổi ở Điều phối.</p>
+        {meta?.access.create ? (
+          <div className="border-t p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickName(compactUpper(q));
+                setOpen(false);
+                setQuickOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-primary hover:bg-accent"
+            >
+              <Plus className="size-4" /> {q.trim() ? `Thêm xe mới “${compactUpper(q)}”` : "Thêm xe nội bộ mới"}
+            </button>
+          </div>
+        ) : null}
+        <p className="border-t px-2 py-1.5 text-xs text-muted-foreground">Chỉ xe công ty, giữ tài xế đang phân công. Giao xe 3PL: chọn ở cột Nhà xe 3PL.</p>
       </PopoverContent>
+      {meta?.access.create ? (
+        <EntityFormDialog
+          entityKey="vehicles_internal"
+          customRows={meta.customRows}
+          open={quickOpen}
+          onOpenChange={setQuickOpen}
+          canAddField={meta.access.configureFields}
+          quick
+          initialValues={quickName ? { plate_number: quickName } : undefined}
+          onSaved={(res) => {
+            cache.clear();
+            pick({ value: res.id, label: res.label });
+          }}
+        />
+      ) : null}
     </Popover>
   );
 }
