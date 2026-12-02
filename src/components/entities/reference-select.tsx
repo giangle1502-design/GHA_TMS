@@ -12,7 +12,8 @@ import { EntityFormDialog } from "./entity-form-dialog";
 
 type Meta = { customRows: CustomFieldRow[]; access: EntityAccess };
 const metaCache = new Map<string, Promise<Meta | null>>();
-function loadMeta(refKey: string) {
+/** Quyền + trường bổ sung của danh mục (để mở hộp Thêm mới), nhớ trong phiên */
+export function loadMeta(refKey: string) {
   if (!metaCache.has(refKey)) {
     metaCache.set(
       refKey,

@@ -2,10 +2,14 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, ChevronDown, Loader2, X } from "lucide-react";
+import { Check, ChevronDown, Loader2, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { searchReferences, type RefOption } from "@/lib/entities/actions";
+import { ENTITIES } from "@/lib/entities/definitions";
+import { loadMeta } from "@/components/entities/reference-select";
+import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
+import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
 import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
 import { updateShipmentCustom, updateShipmentField } from "@/app/(app)/chuyen-xe/actions";
 import { formatValue, parseNumberVN } from "@/lib/entities/record";
@@ -70,7 +74,13 @@ export function RefPickCell({
   const [options, setOptions] = useState<RefOption[]>([]);
   const [loading, startLoading] = useTransition();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Nút "+ Thêm mới" (quy tắc của LE: ô chọn nào cũng thêm mới được tại chỗ)
+  const entity = ENTITIES[refKey];
+  const [meta, setMeta] = useState<Awaited<ReturnType<typeof loadMeta>>>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickName, setQuickName] = useState("");
   if (!editable) return <div className="truncate">{display}</div>;
+  const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
   function search(term: string) {
     const key = `${refKey}|${term.trim().toLowerCase()}`;
@@ -97,7 +107,10 @@ export function RefPickCell({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) search(q);
+        if (next) {
+          search(q);
+          if (entity?.quickFields && !meta) loadMeta(refKey).then(setMeta);
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -121,7 +134,12 @@ export function RefPickCell({
               <Loader2 className="size-4 animate-spin" /> Đang tìm…
             </li>
           ) : null}
-          {!loading && options.length === 0 ? <li className="px-2 py-2 text-muted-foreground">{q.trim() ? `Không có “${q.trim()}”.` : "Danh mục đang trống."}</li> : null}
+          {!loading && options.length === 0 ? (
+            <li className="px-2 py-2 text-muted-foreground">
+              {q.trim() ? `Không có “${q.trim()}”.` : "Danh mục đang trống."}
+              {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : ""}
+            </li>
+          ) : null}
           {options.map((o) => (
             <li key={o.value}>
               <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
@@ -138,8 +156,38 @@ export function RefPickCell({
             </button>
           </div>
         ) : null}
+        {canQuick ? (
+          <div className="border-t p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickName(q.trim());
+                setOpen(false);
+                setQuickOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-primary hover:bg-accent"
+            >
+              <Plus className="size-4" /> {q.trim() ? `Thêm mới “${q.trim()}”` : `Thêm ${entity.singular} mới`}
+            </button>
+          </div>
+        ) : null}
         {hint ? <p className="border-t px-2 py-1.5 text-xs text-muted-foreground">{hint}</p> : null}
       </PopoverContent>
+      {canQuick && meta ? (
+        <EntityFormDialog
+          entityKey={refKey}
+          customRows={meta.customRows}
+          open={quickOpen}
+          onOpenChange={setQuickOpen}
+          canAddField={meta.access.configureFields}
+          quick
+          initialValues={quickName ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: quickName } : undefined}
+          onSaved={(res) => {
+            cache.clear();
+            pick(res.id, res.label);
+          }}
+        />
+      ) : null}
     </Popover>
   );
 }
@@ -267,8 +315,7 @@ export function CustomFieldCell({ r, def, display, editable }: { r: ShipmentList
 
   if (def.type === "reference" && def.ref)
     return <RefPickCell refKey={def.ref} value={typeof cur === "string" ? cur : ""} display={display} editable allowClear={!def.required} pending={pending} title={title} onPick={(id) => save(id || null)} />;
-  if (def.type === "select")
-    return <SelectCell value={typeof cur === "string" ? cur : ""} options={def.options ?? []} display={display} editable pending={pending} title={title} allowEmpty={!def.required} onSave={(v) => save(v || null)} />;
+  if (def.type === "select") return <CustomSelectCell def={def} cur={cur} display={display} pending={pending} title={title} onSave={(v) => save(v || null)} />;
   if (def.type === "boolean")
     return (
       <label className="flex h-7 items-center gap-1.5" title={title}>
@@ -460,4 +507,17 @@ export function ShipmentInputCell({
 /** Số không dấu phân cách để sửa (3500000, 8.5) */
 function formatNumberPlain(n: number) {
   return Number.isFinite(n) ? String(n) : "";
+}
+
+/** Ô trường bổ sung kiểu Lựa chọn: chọn trong danh sách, nút + thêm lựa chọn mới rồi chọn luôn */
+function CustomSelectCell({ def, cur, display, pending, title, onSave }: { def: FieldDef; cur: unknown; display: ReactNode; pending: boolean; title: string; onSave: (v: string) => void }) {
+  const { options, canAdd } = useFieldOptions(def);
+  return (
+    <div className="flex items-center gap-0.5">
+      <div className="min-w-0 flex-1">
+        <SelectCell value={typeof cur === "string" ? cur : ""} options={options} display={display} editable pending={pending} title={title} allowEmpty={!def.required} onSave={onSave} />
+      </div>
+      {canAdd ? <AddOptionButton field={def} className="size-6 shrink-0" onAdded={(o) => onSave(o.value)} /> : null}
+    </div>
+  );
 }
