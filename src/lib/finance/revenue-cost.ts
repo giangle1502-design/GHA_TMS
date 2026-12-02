@@ -61,8 +61,10 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   ]);
   const payInv = new Map<string, string>();
   for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
+  const hasPay = new Set(payLines.map((l) => l.shipment_id));
   const billedIds = new Set(billedLines.filter((b) => b.receivable_id).map((b) => b.id));
   const invoiceOf = new Map(billedLines.filter((b) => b.invoice_no).map((b) => [b.id, b.invoice_no as string]));
+  const contOf = new Map(billedLines.filter((b) => b.container_no).map((b) => [b.id, (b.container_no as string).trim()]));
   if (typesRes.error) throw typesRes.error;
   const groups = new Map(((groupsRes.data ?? []) as { id: string; report_role: RcFeeRole; sort_order: number | null }[]).map((g) => [g.id, g]));
   const types = (typesRes.data ?? []) as { id: string; name: string; fee_group_id: string | null; sort_order: number | null; is_loading: boolean | null }[];
@@ -152,10 +154,13 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       customer: g.customer_name ?? "",
       route: [g.route_label ?? `${g.pickup_name ?? "-"} → ${g.delivery_name ?? "-"}`, g.empty_return_name].filter(Boolean).join(" → "),
       plate: g.plate_number ?? "",
+      containerNo: [...new Set(members.map((m) => contOf.get(m.id)).filter(Boolean))].join(", "),
+      emptyReturn: g.empty_return_name ?? "",
       driver: g.driver_name ?? "",
       carrier: g.carrier_name ?? "",
       is3pl: opts.canView3pl && is3pl,
       billed,
+      cancelled,
       quantity: num(g.quantity),
       pricingUnit: g.pricing_unit,
       unitPrice: num(head.unit_price),
@@ -171,6 +176,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       invoiceLock: cancelled ? "Chuyến đã hủy" : members.length > 1 && members.slice(1).some((m) => invoiceOf.get(m.id)) ? MULTI : "",
       c3Invoice: [...new Set(members.map((m) => payInv.get(m.id)).filter(Boolean))].join(", "),
       c3PassRef: [...new Set(pass.map((l) => l.ref_no).filter(Boolean))].join(", "),
+      c3HasPayable: hasPay.has(head.id),
       c3,
       expApproved: e.approved,
       expPending: e.pending,
@@ -184,13 +190,13 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   return { rows, feeCols };
 }
 
-/** Công nợ phải thu + số HĐ cước của chuyến; CSDL chưa chạy SQL 9042 (chưa có invoice_no) thì chỉ đọc công nợ */
+/** Công nợ phải thu + số HĐ cước + số cont của chuyến; CSDL chưa chạy SQL 9042 (chưa có invoice_no) thì bỏ số HĐ */
 async function shipmentExtras(supabase: SupabaseClient, ids: string[]) {
-  type X = { id: string; receivable_id: string | null; invoice_no?: string | null };
+  type X = { id: string; receivable_id: string | null; invoice_no?: string | null; container_no?: string | null };
   try {
-    return await collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, invoice_no").in("id", p));
+    return await collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, invoice_no, container_no").in("id", p));
   } catch {
-    return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id").in("id", p));
+    return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, container_no").in("id", p));
   }
 }
 
