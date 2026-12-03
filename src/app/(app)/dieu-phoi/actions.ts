@@ -7,6 +7,7 @@ import { lastDayOfMonth, loadTrips, tripDay } from "@/lib/trip-counts";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadCustomFields, visibleCustomRows } from "@/lib/entities/server";
 import { assertActiveRefs } from "@/lib/entities/active-check";
+import { splitPlateFromDriver } from "@/lib/plate-in-driver";
 import { compactUpper, moduleCustomFields, parseNumberVN, splitCustom, validateRecord } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
 
@@ -646,7 +647,10 @@ export async function assignShipment3pl(input: z.input<typeof assign3plSchema>):
     await requirePermission("dispatch.update");
     const p = assign3plSchema.safeParse(input);
     if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
-    const d = p.data;
+    // Số xe gõ nhầm vào ô Tài xế: chuyển sang Số xe (nếu không, chuyến không gắn xe, app tài xế không thấy)
+    const fix = splitPlateFromDriver(p.data.plate, p.data.driverName);
+    if (fix.error) throw new ActionError(fix.error);
+    const d = { ...p.data, plate: fix.plate ?? undefined, driverName: fix.driverName ?? undefined };
     const supabase = await createClient();
     if (carrierOnly) {
       await saveCarrierOnly(supabase, d.shipmentId, d.supplierId);
@@ -763,15 +767,19 @@ export async function setShipment3plDriver(input: z.input<typeof driver3plSchema
     if (error) throw error;
     const info = data as Shipment3plInfo | null;
     if (!info?.supplier_id) throw new ActionError("Chuyến chưa chỉ định nhà xe 3PL: chọn ở cột Nhà xe 3PL trước.");
-    const plate = info.is_3pl ? info.plate : null;
+    // Số xe gõ nhầm vào ô Tài xế: chuyển sang Số xe (nếu không, chuyến không gắn xe, app tài xế không thấy)
+    const fix = splitPlateFromDriver(info.is_3pl ? info.plate : null, d.driverName);
+    if (fix.error) throw new ActionError(fix.error);
+    const plate = fix.plate;
+    const driverName = fix.driverName ?? "";
     const phone = d.driverPhone ?? (info.is_3pl ? info.driver_phone : null);
-    if (!plate && !d.driverName && !phone) await saveCarrierOnly(supabase, d.shipmentId, info.supplier_id);
+    if (!plate && !driverName && !phone) await saveCarrierOnly(supabase, d.shipmentId, info.supplier_id);
     else {
       const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
         p_shipment_id: d.shipmentId,
         p_supplier_id: info.supplier_id,
         p_plate: plate || null,
-        p_driver_name: d.driverName || null,
+        p_driver_name: driverName || null,
         p_driver_phone: phone || null,
         p_national_id: info.is_3pl ? info.national_id || null : null,
         p_license_no: info.is_3pl ? info.license_no || null : null,
@@ -1663,6 +1671,8 @@ export async function releaseShipment(input: z.input<typeof releaseSchema>): Pro
     }
     const r = (data ?? {}) as { codes?: string[]; new_carrier?: string | null; carrier_costs_removed?: number };
     let assigned = false;
+    const fix = splitPlateFromDriver(d.plate, d.driverName);
+    if (!fix.error) Object.assign(d, { plate: fix.plate ?? undefined, driverName: fix.driverName ?? undefined });
     if (d.supplierId && (d.plate || d.driverName || d.driverPhone)) {
       const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
         p_shipment_id: d.shipmentId,
