@@ -64,6 +64,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
   const hasPay = new Set(payLines.map((l) => l.shipment_id));
   const billedIds = new Set(billedLines.filter((b) => b.receivable_id).map((b) => b.id));
   const invoiceOf = new Map(billedLines.filter((b) => b.invoice_no).map((b) => [b.id, b.invoice_no as string]));
+  const passFlag = new Set(billedLines.filter((b) => b.requires_pass_through).map((b) => b.id));
   const contOf = new Map(billedLines.filter((b) => b.container_no).map((b) => [b.id, (b.container_no as string).trim()]));
   if (typesRes.error) throw typesRes.error;
   const groups = new Map(((groupsRes.data ?? []) as { id: string; report_role: RcFeeRole; sort_order: number | null }[]).map((g) => [g.id, g]));
@@ -169,6 +170,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       transportTotal: num(g.transport_fee ?? num(g.freight_amount) + num(g.surcharge_amount) + num(g.fuel_support_amount)),
       revenue,
       passThrough: num(g.pass_through_amount),
+      passFlag: members.some((m) => passFlag.has(m.id)),
       priceLock: lock || (members.length > 1 && !tripPriced(g) ? "Xe ghép tính theo tấn/km: sửa từng chuyến ở khung Nhập cước" : ""),
       fees,
       feeLock: lock,
@@ -192,12 +194,16 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
 
 /** Công nợ phải thu + số HĐ cước + số cont của chuyến; CSDL chưa chạy SQL 9042 (chưa có invoice_no) thì bỏ số HĐ */
 async function shipmentExtras(supabase: SupabaseClient, ids: string[]) {
-  type X = { id: string; receivable_id: string | null; invoice_no?: string | null; container_no?: string | null };
-  try {
-    return await collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, invoice_no, container_no").in("id", p));
-  } catch {
-    return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, container_no").in("id", p));
+  type X = { id: string; receivable_id: string | null; invoice_no?: string | null; container_no?: string | null; requires_pass_through?: boolean | null };
+  // Thử lần lượt: đủ cột → thiếu ô tick Có chi hộ (SQL 9034) → thiếu số HĐ cước (SQL 9042)
+  for (const cols of ["id, receivable_id, invoice_no, container_no, requires_pass_through", "id, receivable_id, invoice_no, container_no"]) {
+    try {
+      return await collect<X>(ids, (p) => supabase.from("shipments").select(cols).in("id", p));
+    } catch {
+      /* thử bộ cột kế tiếp */
+    }
   }
+  return collect<X>(ids, (p) => supabase.from("shipments").select("id, receivable_id, container_no").in("id", p));
 }
 
 /**

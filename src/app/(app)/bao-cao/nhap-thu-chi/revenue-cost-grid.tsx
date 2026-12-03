@@ -11,7 +11,7 @@ import { QuickFreightDialog } from "@/components/dispatch/quick-freight-dialog";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
-import { findRevenueCostRows, matchDepotNames, saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
+import { findRevenueCostRows, matchDepotNames, saveRevenueCost, setRcPassFlag } from "@/lib/finance/revenue-cost-actions";
 import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
@@ -180,6 +180,22 @@ export function RevenueCostGrid({
     for (const t of feeCols.filter((t) => t.role === "freight")) out.push(feeCol(t, !t.used));
     out.push(calc("transport_total", "Tổng cước", "rev", "Đơn giá × SL × (1 + % dầu) + phụ phí + phí nhóm Phí vận chuyển", (r) => r.transportTotal));
     for (const t of feeCols.filter((t) => t.role !== "freight" && t.role !== "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
+    // Tick "Có chi hộ" ngay tại đây (GHA trả trước phí chi hộ), lưu ngay vào chuyến; chưa nhập phí chi hộ thì tô vàng
+    out.push({
+      key: "pass_flag",
+      label: "Có chi hộ",
+      width: 80,
+      tone: "rev",
+      hint: "Tick nếu chuyến có phí chi hộ (nâng, hạ, cược cont… GHA trả trước rồi thu lại khách). Tick là lưu ngay. Ô vàng = đã tick mà chưa nhập số tiền chi hộ",
+      value: (r) => (r.passFlag ? "Có" : "Không"),
+      options: [
+        { value: "Có", label: "Có" },
+        { value: "Không", label: "Không" },
+      ],
+      render: function PassCell(r: RcRow) {
+        return <PassFlagCell row={r} editable={canEdit} />;
+      },
+    });
     // Phí chi hộ (nâng, hạ, cược cont…) kèm số hóa đơn để gửi khách
     for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
     out.push({
@@ -329,6 +345,45 @@ export function RevenueCostGrid({
       {freight ? <QuickFreightDialog shipmentId={freight.id} code={freight.code} onClose={() => setFreight(null)} /> : null}
       {preview ? <ImportPreview preview={preview} onClose={() => setPreview(null)} /> : null}
     </>
+  );
+}
+
+/** Ô tick "Có chi hộ": hiện ngay khi tick, lưu nền, bảng nhận lại dòng đã tính lại */
+function PassFlagCell({ row, editable }: { row: RcRow; editable: boolean }) {
+  const { applyRows, reload } = useRcLive();
+  const [pending, start] = useTransition();
+  const [local, setLocal] = useState<{ base: boolean; value: boolean } | null>(null);
+  const checked = local && local.base === row.passFlag ? local.value : row.passFlag;
+  const can = editable && !row.cancelled;
+  const missing = checked && !row.passThrough;
+  return (
+    <label
+      className={cn("-mx-1 flex h-7 items-center justify-center gap-1 rounded", missing && "bg-amber-100 dark:bg-amber-950")}
+      title={missing ? "Đã tick Có chi hộ nhưng chưa nhập số tiền chi hộ thu khách" : can ? `Tick nếu chuyến ${row.code} có chi hộ (lưu ngay)` : "Có chi hộ"}
+    >
+      <input
+        type="checkbox"
+        className="size-4 accent-primary"
+        aria-label={`Có chi hộ chuyến ${row.code}`}
+        checked={checked}
+        disabled={!can || pending}
+        onChange={(e) => {
+          const value = e.target.checked;
+          setLocal({ base: row.passFlag, value });
+          start(async () => {
+            const res = await setRcPassFlag({ ids: row.ids, value });
+            if (!res.ok) {
+              setLocal(null);
+              return void toast.error(`${row.code}: ${res.error}`);
+            }
+            toast.success(`${row.code}: ${res.message}`);
+            if (res.data?.rows?.length) applyRows(res.data.rows);
+            else reload();
+          });
+        }}
+      />
+      {pending ? <Loader2 className="size-3 animate-spin text-muted-foreground" /> : null}
+    </label>
   );
 }
 
