@@ -61,6 +61,8 @@ export type RcRow = {
   transportTotal: number;
   revenue: number;
   passThrough: number;
+  /** Tick "Có chi hộ" của chuyến (shipments.requires_pass_through; xe ghép: chuyến nào trong dòng có tick) */
+  passFlag: boolean;
   /** Lý do không sửa được đơn giá / % dầu ở bảng (trống = sửa được) */
   priceLock: string;
   /** Phí thu khách theo loại: tiền, số HĐ, lý do khóa */

@@ -403,3 +403,37 @@ export async function findRevenueCostRows(input: { codes: string[]; conts: strin
     return loadRevenueCostRows(supabase, [...ids]);
   });
 }
+
+const passFlagSchema = z.object({ ids: z.array(z.uuid()).min(1).max(50), value: z.boolean() });
+
+/**
+ * Tick / bỏ tick "Có chi hộ" ngay trên dòng Nhập doanh thu và chi phí (GHA trả trước phí chi hộ, không phải mở Sửa đơn).
+ * Tick: ghi vào chuyến đầu của dòng (nơi nhập phí chi hộ); bỏ tick: bỏ ở mọi chuyến trong dòng (xe ghép).
+ * Trả về dòng đã tính lại để bảng cập nhật ngay, không tải lại cả trang.
+ */
+export async function setRcPassFlag(input: z.input<typeof passFlagSchema>): Promise<ActionResult<{ rows?: RcRow[] }>> {
+  return runAction(
+    async () => {
+      await requirePermission("shipments.update", "dispatch.update", "receivables.create");
+      const p = passFlagSchema.safeParse(input);
+      if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+      const { ids, value } = p.data;
+      const supabase = await createClient();
+      const target = value ? ids.slice(0, 1) : ids;
+      const { data, error } = await supabase.from("shipments").update({ requires_pass_through: value }).in("id", target).neq("status", "cancelled").select("id");
+      if (error) {
+        if (error.code === "42703" || error.code === "PGRST204") throw new ActionError("CSDL chưa có ô tick Có chi hộ. Nhờ quản trị chạy SQL 9034.");
+        throw error;
+      }
+      if (!data?.length) throw new ActionError("Không sửa được: chuyến đã hủy hoặc bạn không có quyền.");
+      let rows: RcRow[] | undefined;
+      try {
+        rows = await loadRevenueCostRows(supabase, ids);
+      } catch {
+        rows = undefined;
+      }
+      return { rows };
+    },
+    `${input.value ? "Đã tick" : "Đã bỏ tick"} Có chi hộ.`,
+  );
+}

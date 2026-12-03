@@ -26,6 +26,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   transportTotal: 2_200_000,
   revenue: 2_200_000,
   passThrough: 0,
+  passFlag: false,
   priceLock: "",
   fees: { f1: { amount: 150_000, ref: "" } },
   feeLock: "",

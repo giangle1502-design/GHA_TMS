@@ -134,6 +134,10 @@ type Live = {
   rows: RcRow[];
   /** Dòng ban đầu (từ máy chủ) theo id, để tính chênh lệch cho thẻ tổng */
   original: RcRow[];
+  /** Thay các dòng vừa tính lại từ máy chủ (ví dụ sau khi tick Có chi hộ) */
+  applyRows: (rows: RcRow[]) => void;
+  /** Tải lại trang ở nền */
+  reload: () => void;
 };
 const Ctx = createContext<Live | null>(null);
 const EMPTY = new Map<string, RcRow>();
@@ -174,7 +178,10 @@ export function RcLiveProvider({ rows, children }: { rows: RcRow[]; children: Re
     };
   }, [saver]);
 
-  const live = useMemo<Live>(() => ({ saver, rows: map.size ? rows.map((r) => map.get(r.id) ?? r) : rows, original: rows }), [saver, rows, map]);
+  const live = useMemo<Live>(
+    () => ({ saver, rows: map.size ? rows.map((r) => map.get(r.id) ?? r) : rows, original: rows, applyRows: onRows, reload: router.refresh }),
+    [saver, rows, map, onRows, router],
+  );
   return <Ctx.Provider value={live}>{children}</Ctx.Provider>;
 }
 
