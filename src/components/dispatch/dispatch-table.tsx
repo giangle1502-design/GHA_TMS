@@ -27,7 +27,7 @@ import { exportTableView } from "@/lib/table-export-actions";
 import type { TableViewConfig } from "@/lib/entities/types";
 import type { DispatchExtraColumn, DispatchExtraValues } from "@/lib/dispatch-columns";
 import { formatDate, formatNumber } from "@/lib/format";
-import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, LOCKED_STATUSES, shipmentStatus, tripApprovalStatus } from "@/lib/status";
+import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, LOCKED_STATUSES, shipmentStatus, shipmentStatusRank, tripApprovalStatus } from "@/lib/status";
 import { ASSIGNED_ROW_CELL, isAssignedRow, isLate, type ShipmentListRow } from "@/lib/shipments";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
@@ -328,7 +328,8 @@ const BASE_COLS: Col[] = [
     key: "status",
     label: "Trạng thái",
     width: 170,
-    sort: (r) => r.status,
+    // Sắp theo thứ tự quy trình (Nháp → Chờ tài xế nhận → … → Đã đóng), không theo chữ cái
+    sort: (r) => shipmentStatusRank(r.status),
     text: (r, now) =>
       [
         shipmentStatus(r.status).label,

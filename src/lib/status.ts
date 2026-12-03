@@ -13,6 +13,16 @@ export const SHIPMENT_STATUS: StatusOption[] = [
   { value: "cancelled", label: "Đã hủy", tone: "pink" },
 ];
 
+/** Thứ tự tình trạng chuyến theo quy trình (Nháp → … → Đã đóng → Đã hủy), dùng để sắp xếp theo tình trạng */
+export const shipmentStatusRank = (v: string) => {
+  const i = SHIPMENT_STATUS.findIndex((s) => s.value === v);
+  return i < 0 ? SHIPMENT_STATUS.length : i;
+};
+
+/** Sắp xếp Quản lý chuyến theo tình trạng (tham số ?sx=): "tt" theo quy trình, "tt-giam" ngược lại */
+export type StatusSort = "" | "tt" | "tt-giam";
+export const parseStatusSort = (v: string | undefined | null): StatusSort => (v === "tt" || v === "tt-giam" ? v : "");
+
 export const DOCUMENT_STATUS: StatusOption[] = [
   { value: "missing", label: "Chưa có chứng từ", tone: "gray" },
   { value: "submitted", label: "Đã nộp", tone: "blue" },

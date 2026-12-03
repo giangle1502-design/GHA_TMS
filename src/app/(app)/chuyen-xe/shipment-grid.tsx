@@ -15,7 +15,7 @@ import {
   type VisibilityState,
 } from "@tanstack/react-table";
 import { toast } from "sonner";
-import { Loader2, RotateCcw, Save } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AdvancedFilter } from "@/components/advanced-filter";
 import { ColumnsMenu } from "@/components/grid/columns-menu";
@@ -29,7 +29,7 @@ import type { FieldDef, TableViewConfig } from "@/lib/entities/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
-import { LOCKED_STATUSES, PRICING_UNITS } from "@/lib/status";
+import { LOCKED_STATUSES, PRICING_UNITS, parseStatusSort } from "@/lib/status";
 import { ASSIGNED_ROW_CELL, DROP_OFF_RE, SHIPMENT_ADV_FIELDS, isAssignedRow, isLate, type ShipmentListRow } from "@/lib/shipments";
 import { StatusBadge } from "@/components/dispatch/status-badge";
 import { updateShipmentField, type EditableField } from "./actions";
@@ -494,6 +494,16 @@ export function ShipmentGrid({
       ? { width: col.getSize(), minWidth: col.getSize(), maxWidth: col.getSize(), position: "sticky", left: col.getStart("left"), zIndex: header ? 30 : 10 }
       : { width: col.getSize(), minWidth: col.getSize(), maxWidth: col.getSize() };
   }
+  // Sắp xếp theo tình trạng chuyến (trên máy chủ, cả các trang): bấm tiêu đề cột Trạng thái để đổi Tăng → Giảm → Bỏ
+  const statusSort = parseStatusSort(searchParams.get("sx"));
+  function toggleStatusSort() {
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.delete("trang");
+    const next = statusSort === "" ? "tt" : statusSort === "tt" ? "tt-giam" : "";
+    if (next) sp.set("sx", next);
+    else sp.delete("sx");
+    startNav(() => router.push(`${pathname}?${sp.toString()}`, { scroll: false }));
+  }
   const tall = rowHeight !== null && rowHeight >= 52;
   const label = (c: Column<GroupedShipmentRow>) => (c.columnDef.meta as { col: Col }).col.label;
 
@@ -582,7 +592,19 @@ export function ShipmentGrid({
                         dragCol === col.id && "opacity-50",
                       )}
                     >
-                      <span className="block truncate">{c.label}</span>
+                      {c.key === "status" ? (
+                        <button
+                          type="button"
+                          onClick={toggleStatusSort}
+                          title={statusSort === "" ? "Bấm để sắp xếp theo tình trạng chuyến (Nháp → … → Đã đóng)" : statusSort === "tt" ? "Đang xếp Nháp → Đã đóng. Bấm để xếp ngược lại" : "Đang xếp Đã đóng → Nháp. Bấm để bỏ sắp xếp"}
+                          className={cn("inline-flex max-w-full items-center gap-1 hover:text-foreground", statusSort && "text-foreground")}
+                        >
+                          <span className="truncate">{c.label}</span>
+                          {statusSort === "tt" ? <ArrowUp className="size-3.5 shrink-0" /> : statusSort === "tt-giam" ? <ArrowDown className="size-3.5 shrink-0" /> : <ArrowUpDown className="size-3 shrink-0 opacity-40" />}
+                        </button>
+                      ) : (
+                        <span className="block truncate">{c.label}</span>
+                      )}
                       <div
                         onMouseDown={h.getResizeHandler()}
                         onTouchStart={h.getResizeHandler()}
