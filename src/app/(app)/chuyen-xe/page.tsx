@@ -10,7 +10,7 @@ import { SHIPMENT_ADV_FIELDS } from "@/lib/shipments";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysYMD, formatVND, startOfDayVN } from "@/lib/format";
-import { SHIPMENT_STATUS } from "@/lib/status";
+import { SHIPMENT_STATUS, parseStatusSort } from "@/lib/status";
 import { TONE_BADGE } from "@/lib/tones";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields, type ShipmentFilters } from "@/lib/shipments-query";
@@ -30,6 +30,9 @@ import { ReportLinks } from "@/components/reports/report-links";
 export const metadata: Metadata = { title: "Quản lý chuyến xe" };
 
 const PAGE_SIZE = 100;
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+/** Tình trạng theo thứ tự quy trình (không có Đã hủy: chuyến hủy không hiện ở Quản lý chuyến) */
+const STATUS_ORDER = SHIPMENT_STATUS.map((s) => s.value).filter((v) => v !== "cancelled");
 
 type Bucket = {
   count: number;
@@ -59,15 +62,25 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Lọc, gom chuyến theo nhà xe 3PL: chỉ người có quyền xem 3PL (tài khoản khách không thấy)
   const canView3pl = me.permissions.has("carriers.view");
   if (!canView3pl) f.pl = "";
-  let listQ = applyShipmentFilters(supabase.from("shipment_list").select("*", { count: "exact" }), f).neq("status", "cancelled");
-  // Lọc "Chỉ chuyến 3PL": xếp theo nhà xe trước để gom chuyến từng nhà xe
-  if (f.pl === "3pl") listQ = listQ.order("carrier_name");
+  // Sắp xếp theo tình trạng chuyến (?sx=tt | tt-giam); đang lọc một tình trạng thì không cần
+  const sxRaw = parseStatusSort(one(sp.sx));
+  const sx = f.tt && f.tt !== "tat-ca" && f.tt !== "tre" && f.tt !== "cho-duyet" ? "" : sxRaw;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const baseQ = (sel: string, opts?: { count: "exact"; head?: boolean }): any => {
+    const q = applyShipmentFilters(supabase.from("shipment_list").select(sel, opts), f).neq("status", "cancelled");
+    // Lọc "Chỉ chuyến 3PL": xếp theo nhà xe trước để gom chuyến từng nhà xe
+    return f.pl === "3pl" ? q.order("carrier_name") : q;
+  };
+  const from = (page - 1) * PAGE_SIZE;
+  const listPromise = sx
+    ? listByStatus(baseQ, sx === "tt-giam", from, PAGE_SIZE)
+    : baseQ("*", { count: "exact" })
+        .order("pickup_at", { ascending: false })
+        .order("shipment_code", { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
 
   const [listRes, sumRes, view, advLabels, carriers, plName, needBin] = await Promise.all([
-    listQ
-      .order("pickup_at", { ascending: false })
-      .order("shipment_code", { ascending: false })
-      .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1),
+    listPromise,
     // Đếm theo trạng thái và cộng tiền trên toàn bộ kết quả lọc (không theo trang)
     f.adv.length || f.pl
       ? summarize(supabase, f)
@@ -137,6 +150,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const q = new URLSearchParams();
     for (const k of ["tu", "den", "tt", "kh", "pl", "q"] as const) if (merged[k]) q.set(k, merged[k]);
     for (const a of merged.adv) q.append("a", a);
+    if (sxRaw) q.set("sx", sxRaw);
     if (p.trang && p.trang > 1) q.set("trang", String(p.trang));
     return `/chuyen-xe?${q.toString()}`;
   };
@@ -185,7 +199,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       />
       <StockBinReminder rows={needBin} />
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
-      <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} />
+      <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} keep={{ sx: sxRaw }} />
       <div className={`mb-3 grid grid-cols-2 gap-2 ${money.other ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>
         <Sum label="Phí vận chuyển" hint="Đơn giá × (1 + % dầu) + phụ thu vé + hạ xa, BOT + neo xe" value={money.transport} />
         <Sum label="Phí chi hộ" hint="Hạ + nâng + cược cont" value={money.pass_through} />
@@ -247,6 +261,38 @@ function Sum({ label, hint, value, strong }: { label: string; hint?: string; val
       {hint ? <div className="truncate text-[11px] text-muted-foreground">{hint}</div> : null}
     </div>
   );
+}
+
+/**
+ * Một trang chuyến xếp theo tình trạng (Nháp → … → Đã đóng, hoặc ngược lại), trong cùng tình trạng vẫn xếp ngày nhận mới nhất trước.
+ * Cột status là chữ nên không xếp được theo quy trình trong CSDL: đếm từng tình trạng (song song) rồi đọc đúng đoạn của trang.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function listByStatus(baseQ: (sel: string, opts?: { count: "exact"; head?: boolean }) => any, desc: boolean, from: number, size: number) {
+  const order = desc ? [...STATUS_ORDER].reverse() : STATUS_ORDER;
+  const counts = await Promise.all(order.map((st) => baseQ("id", { count: "exact", head: true }).eq("status", st)));
+  const err = counts.find((c: { error: unknown }) => c.error);
+  if (err) return { data: null, count: null, error: err.error };
+  const parts: Promise<{ data: ShipmentListRow[] | null; error: unknown }>[] = [];
+  let start = 0;
+  order.forEach((st, i) => {
+    const n = (counts[i] as { count: number | null }).count ?? 0;
+    const a = Math.max(from, start);
+    const b = Math.min(from + size, start + n);
+    if (a < b)
+      parts.push(
+        baseQ("*")
+          .eq("status", st)
+          .order("pickup_at", { ascending: false })
+          .order("shipment_code", { ascending: false })
+          .range(a - start, b - start - 1),
+      );
+    start += n;
+  });
+  const res = await Promise.all(parts);
+  const bad = res.find((r) => r.error);
+  if (bad) return { data: null, count: null, error: bad.error };
+  return { data: res.flatMap((r) => r.data ?? []), count: start, error: null };
 }
 
 type SumRow = { id: string; status: string; freight_amount: number; surcharge_amount: number; fuel_support_amount: number; total_revenue: number };
