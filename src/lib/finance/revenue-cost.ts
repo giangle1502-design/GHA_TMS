@@ -42,7 +42,7 @@ async function collect<T>(ids: string[], q: (part: string[]) => PromiseLike<{ da
  */
 export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentListRow[], opts: { canView3pl: boolean }) {
   const ids = list.map((r) => r.id);
-  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines] = await Promise.all([
+  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines, paidLines] = await Promise.all([
     supabase.from("fee_types").select("id, name, fee_group_id, sort_order, is_loading").eq("is_active", true).order("sort_order").order("name"),
     supabase.from("fee_groups").select("id, report_role, sort_order"),
     collect<FeeLine>(ids, (p) => supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount, fee_kind, ref_no").in("shipment_id", p)),
@@ -58,7 +58,10 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
           true,
         )
       : Promise.resolve([]),
+    // Phí chi hộ GHA đã thanh toán (SQL 9049; chưa chạy thì bỏ qua)
+    collect<{ shipment_id: string; fee_type_id: string }>(ids, (p) => supabase.from("shipment_fee_paid").select("shipment_id, fee_type_id").in("shipment_id", p), true),
   ]);
+  const paidSet = new Set(paidLines.map((l) => `${l.shipment_id}|${l.fee_type_id}`));
   const payInv = new Map<string, string>();
   for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
   const hasPay = new Set(payLines.map((l) => l.shipment_id));
@@ -114,6 +117,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
         amount: lines.reduce((a, l) => a + num(l.amount), 0),
         ref: [...new Set(lines.map((l) => l.ref_no).filter(Boolean))].join(", "),
         lock: lines.length > 1 || other ? MULTI : undefined,
+        paid: lines.some((l) => paidSet.has(`${l.shipment_id}|${t.id}`)),
       };
     }
 
@@ -170,6 +174,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       transportTotal: num(g.transport_fee ?? num(g.freight_amount) + num(g.surcharge_amount) + num(g.fuel_support_amount)),
       revenue,
       passThrough: num(g.pass_through_amount),
+      passUnpaid: feeCols.filter((t) => t.role === "pass_through" && fees[t.id] && !fees[t.id].paid).reduce((a, t) => a + fees[t.id].amount, 0),
       passFlag: members.some((m) => passFlag.has(m.id)),
       priceLock: lock || (members.length > 1 && !tripPriced(g) ? "Xe ghép tính theo tấn/km: sửa từng chuyến ở khung Nhập cước" : ""),
       fees,

@@ -12,7 +12,7 @@ import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
 import { findRevenueCostRows, matchDepotNames, saveRevenueCost, setRcPassFlag } from "@/lib/finance/revenue-cost-actions";
-import { isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
+import { isPaidField, isPaidText, isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
 
@@ -107,6 +107,26 @@ export function RevenueCostGrid({
         defaultHidden,
       };
     };
+    const paidCol = (t: RcFeeCol, defaultHidden: boolean): Col => {
+      const edit: RcField = `paid:${t.id}`;
+      return {
+        key: `paid_${t.id}`,
+        label: `Đã TT ${t.name.replace(/^phí\s+/i, "")}`,
+        width: 90,
+        tone: "rev",
+        hint: `Tick khi GHA đã thanh toán "${t.name}" (chi hộ trả trước). Tick là lưu ngay; trong Excel gõ Có / x để đánh dấu, để trống là chưa`,
+        edit,
+        value: (r) => rcText(r, edit),
+        options: [
+          { value: "Có", label: "Đã thanh toán" },
+          { value: "", label: "Chưa" },
+        ],
+        render: function PaidCol(r: RcRow) {
+          return <PaidCell row={r} field={edit} name={t.name} editable={canEdit} />;
+        },
+        defaultHidden,
+      };
+    };
     const c3 = (key: string, label: string, edit: RcField, hint: string, extra: Partial<Col> = {}) => editCol(key, label, edit, "cost", hint, extra);
     const c3Text = (key: string, label: string, edit: RcField, hint: string): Col => ({
       key,
@@ -185,6 +205,7 @@ export function RevenueCostGrid({
       key: "pass_flag",
       label: "Có chi hộ",
       width: 80,
+      defaultHidden: true,
       tone: "rev",
       hint: "Tick nếu chuyến có phí chi hộ (nâng, hạ, cược cont… GHA trả trước rồi thu lại khách). Tick là lưu ngay. Ô vàng = đã tick mà chưa nhập số tiền chi hộ",
       value: (r) => (r.passFlag ? "Có" : "Không"),
@@ -197,7 +218,7 @@ export function RevenueCostGrid({
       },
     });
     // Phí chi hộ (nâng, hạ, cược cont…) kèm số hóa đơn để gửi khách
-    for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), refCol(t, !t.used));
+    for (const t of feeCols.filter((t) => t.role === "pass_through")) out.push(feeCol(t, !t.used), paidCol(t, !t.used), refCol(t, !t.used));
     out.push({
       key: "invoice_no",
       label: "Số HĐ cước",
@@ -221,6 +242,9 @@ export function RevenueCostGrid({
     out.push(
       calc("revenue", "Doanh thu", "rev", "Tổng cước + phí tính doanh thu khác (không gồm chi hộ)", (r) => r.revenue),
       calc("pass_through", "Chi hộ thu khách", "rev", "Tổng phí chi hộ thu lại của khách, không tính lời/lỗ", (r) => r.passThrough || null),
+      calc("pass_unpaid", "Chi hộ chưa TT", "rev", "Phí chi hộ chưa tick Đã thanh toán", (r) => r.passUnpaid || null, {
+        render: (r) => (r.passUnpaid ? <span className="font-medium text-amber-700 dark:text-amber-400">{formatNumber(r.passUnpaid)}</span> : ""),
+      }),
       c3("c3_price", "Đơn giá 3PL", "c3price", "Đơn giá cước trả nhà xe 3PL. Cước 3PL = Đơn giá × SL × (1 + % dầu 3PL)"),
       c3("c3_fuel", "% dầu 3PL", "c3fuel", "% hỗ trợ dầu trả 3PL (mặc định theo nhà xe)", { width: 85, percent: true }),
       calc("c3_freight", "Cước trả 3PL", "cost", "Tự tính từ Đơn giá 3PL và % dầu 3PL. Trừ vào lời/lỗ, tự lập công nợ phải trả nhà xe", (r) => r.c3.freight || null, {
@@ -330,6 +354,7 @@ export function RevenueCostGrid({
             transport_total: s((r) => r.transportTotal),
             revenue: s((r) => r.revenue),
             pass_through: s((r) => r.passThrough),
+            pass_unpaid: s((r) => r.passUnpaid),
             c3_freight: s((r) => r.c3.freight),
             c3_pass: s((r) => r.c3.pass),
             c3_other: s((r) => r.c3.other),
@@ -345,6 +370,35 @@ export function RevenueCostGrid({
       {freight ? <QuickFreightDialog shipmentId={freight.id} code={freight.code} onClose={() => setFreight(null)} /> : null}
       {preview ? <ImportPreview preview={preview} onClose={() => setPreview(null)} /> : null}
     </>
+  );
+}
+
+/** Ô tick "Đã thanh toán" của một phí chi hộ: hiện ngay, lưu nền qua hàng đợi chung của bảng */
+function PaidCell({ row, field, name, editable }: { row: RcRow; field: RcField; name: string; editable: boolean }) {
+  const { saver } = useRcLive();
+  const state = useRcCell(row.id, field);
+  // Số tiền phí vừa gõ (chưa lưu xong) thì cũng cho tick luôn
+  const feeState = useRcCell(row.id, `fee:${field.slice(5)}`);
+  const checked = state && state.status !== "error" ? isPaidText(String(state.value ?? "")) : rcText(row, field) === "Có";
+  const lock = feeState && feeState.status !== "error" && feeState.value ? (row.cancelled ? "Chuyến đã hủy" : "") : rcLock(row, field);
+  if (lock && !checked) return <span className="block text-center text-muted-foreground/40" title={lock}>·</span>;
+  return (
+    <label
+      className={cn("-mx-1 flex h-7 items-center justify-center rounded", cellTone(state))}
+      title={state?.status === "error" ? `Chưa lưu được: ${state.error}` : lock || `Tick khi GHA đã thanh toán ${name} chuyến ${row.code} (lưu ngay)`}
+    >
+      <input
+        type="checkbox"
+        className="size-4 accent-primary"
+        aria-label={`Đã thanh toán ${name} chuyến ${row.code}`}
+        checked={checked}
+        disabled={!editable || Boolean(lock)}
+        onChange={(e) => {
+          saver.clearError(row.id, field);
+          saver.set({ shipmentId: row.id, code: row.code, field, value: e.target.checked ? "Có" : null });
+        }}
+      />
+    </label>
   );
 }
 
@@ -792,6 +846,18 @@ async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<
     for (const [ci, c] of [...map].sort((a, b) => Number(isTextField(a[1].edit!)) - Number(isTextField(b[1].edit!)))) {
       const f = c.edit!;
       const cellText = (row.getCell(ci).text ?? "").trim();
+      if (isPaidField(f)) {
+        const before = rcText(r, f);
+        if (isPaidText(cellText) === isPaidText(before)) continue;
+        const lock = rcLock(r, f);
+        if (lock && !added.has(f.slice(5))) {
+          problems.push({ line: i, code, text: `${c.label}: ${lock} (bỏ qua)` });
+          continue;
+        }
+        const v = isPaidText(cellText) ? "Có" : null;
+        changes.push({ shipmentId: r.id, code: r.code, field: f, value: v, label: c.label, before: before || null, percent: false, line: i });
+        continue;
+      }
       if (isTextField(f)) {
         const before = rcText(r, f);
         if (cellText === before) continue;

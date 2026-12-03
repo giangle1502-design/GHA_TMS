@@ -5,13 +5,13 @@ import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadRevenueCostRows } from "@/lib/finance/revenue-cost";
 import { coreKey, matchKey } from "@/lib/paste-orders";
-import { isTextField, type RcChange, type RcChangeResult, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
+import { isPaidText, isTextField, type RcChange, type RcChangeResult, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 
 const MAX = 100_000_000_000;
 const changeSchema = z.object({
   shipmentId: z.uuid(),
   code: z.string().max(200),
-  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|c3inv|c3passref|cont|emptyret|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
+  field: z.string().regex(/^(price|fuel|c3price|c3fuel|c3pass|c3other|invoice|c3inv|c3passref|cont|emptyret|fee:[0-9a-f-]{36}|feeref:[0-9a-f-]{36}|paid:[0-9a-f-]{36})$/i, "Ô nhập không hợp lệ"),
   value: z.union([z.number().min(0, "Số tiền không được âm").max(MAX), z.string().trim().max(300, "Tối đa 300 ký tự")]).nullable(),
 }).refine((c) => (isTextField(c.field as RcField) ? typeof c.value !== "number" : typeof c.value !== "string"), { message: "Giá trị không đúng kiểu ô" });
 const changeSchemaLen = changeSchema.refine((c) => c.field === "emptyret" || typeof c.value !== "string" || c.value.trim().length <= 100, { message: "Số hóa đơn / số cont tối đa 100 ký tự" });
@@ -95,14 +95,25 @@ async function saveShipment(supabase: Sb, id: string, list: Ch[]): Promise<RcCha
   const carrier = list.filter((c) => c.field.startsWith("c3") && !refs3.includes(c));
   const inv = list.filter((c) => c.field === "invoice");
   const where = list.filter((c) => c.field === "cont" || c.field === "emptyret");
+  const paid = list.filter((c) => c.field.startsWith("paid:"));
   await step(inv, () => saveInvoice(supabase, id, inv[0]));
   await step(where, () => saveContDepot(supabase, id, where));
   await step(price, () => savePrice(supabase, id, price));
   await step(fees, () => saveFees(supabase, id, fees));
   await step(carrier, () => saveCarrier(supabase, id, carrier));
+  // Đã thanh toán phí chi hộ sau phí (phí vừa nhập trong cùng lần thì đã có dòng)
+  for (const c of paid) await step([c], () => setPaid(supabase, id, c));
   // Số HĐ 3PL sau cùng (chi hộ / cước 3PL vừa nhập trong cùng lần thì đã có dòng)
   for (const c of refs3) await step([c], async () => void (await setRef(supabase, id, c.field === "c3inv" ? "c3inv" : "c3pass", null, c.value)));
   return out;
+}
+
+/** Tick / bỏ tick "Đã thanh toán" của một phí chi hộ (SQL 9049, xe ghép áp cả nhóm) */
+async function setPaid(supabase: Sb, id: string, c: Ch) {
+  const { error } = await supabase.rpc("set_rc_paid", { p_shipment_id: id, p_fee_type_id: c.field.slice(5), p_paid: isPaidText(typeof c.value === "string" ? c.value : null) });
+  if (!error) return;
+  if (error.code === "PGRST202" || /set_rc_paid/.test(error.message ?? "")) throw new ActionError("Cần chạy SQL 9049 trên Supabase để tick Đã thanh toán.");
+  throw error;
 }
 
 /** Lỗi "chưa có hàm" khi CSDL chưa chạy SQL 9048 */

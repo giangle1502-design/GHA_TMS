@@ -17,6 +17,7 @@ export type RcField =
   | "c3other" // Chi phí khác trả 3PL (không gồm bốc xếp)
   | `fee:${string}` // Phí thu khách theo loại
   | `feeref:${string}` // Số hóa đơn / chứng từ của phí thu khách (chữ)
+  | `paid:${string}` // Phí chi hộ GHA đã thanh toán ("Có" / trống; shipment_fee_paid, SQL 9049)
   | "invoice" // Số hóa đơn cước GHA xuất cho khách (shipments.invoice_no, chữ)
   | "c3inv" // Số HĐ nhà xe 3PL xuất cho GHA (payables.invoice_no, chữ)
   | "c3passref" // Số HĐ khoản chi hộ 3PL trả thay (dòng chi hộ 3PL, chữ)
@@ -24,7 +25,14 @@ export type RcField =
   | "emptyret"; // Điểm hạ rỗng: gõ tên, ghép với danh mục điểm hạ rỗng (shipments.empty_return_location_id)
 
 /** Ô chữ (số hóa đơn), các ô còn lại là số */
-export const isTextField = (f: RcField) => f === "invoice" || f === "c3inv" || f === "c3passref" || f === "cont" || f === "emptyret" || f.startsWith("feeref:");
+export const isTextField = (f: RcField) => f === "invoice" || f === "c3inv" || f === "c3passref" || f === "cont" || f === "emptyret" || f.startsWith("feeref:") || isPaidField(f);
+/** Ô tick "Đã thanh toán" của phí chi hộ */
+export const isPaidField = (f: RcField) => f.startsWith("paid:");
+/** Chữ trong ô / file Excel có nghĩa là đã thanh toán (Có, x, 1, ✓, đã TT…) */
+export const isPaidText = (v: string | null | undefined) => {
+  const t = (v ?? "").trim().toLowerCase();
+  return Boolean(t) && !["0", "khong", "không", "chua", "chưa", "no", "false", "-"].includes(t);
+};
 
 /** Một thay đổi gửi lên máy chủ: ghi vào chuyến đầu (đại diện) của dòng */
 export type RcChange = { shipmentId: string; code: string; field: RcField; value: number | string | null };
@@ -61,12 +69,14 @@ export type RcRow = {
   transportTotal: number;
   revenue: number;
   passThrough: number;
+  /** Tổng phí chi hộ thu khách GHA chưa tick đã thanh toán */
+  passUnpaid: number;
   /** Tick "Có chi hộ" của chuyến (shipments.requires_pass_through; xe ghép: chuyến nào trong dòng có tick) */
   passFlag: boolean;
   /** Lý do không sửa được đơn giá / % dầu ở bảng (trống = sửa được) */
   priceLock: string;
   /** Phí thu khách theo loại: tiền, số HĐ, lý do khóa */
-  fees: Record<string, { amount: number; ref: string; lock?: string }>;
+  fees: Record<string, { amount: number; ref: string; lock?: string; paid?: boolean }>;
   /** Lý do khóa mọi ô phí thu khách (đã lập công nợ, chuyến hủy) */
   feeLock: string;
   /** Số hóa đơn cước (GHA xuất cho khách) và lý do không sửa được */
@@ -102,6 +112,7 @@ export function rcText(r: RcRow, f: RcField): string {
   if (f === "c3passref") return r.c3PassRef;
   if (f === "cont") return r.containerNo;
   if (f === "emptyret") return r.emptyReturn;
+  if (isPaidField(f)) return r.fees[f.slice(5)]?.paid ? "Có" : "";
   return r.fees[f.slice(7)]?.ref ?? "";
 }
 
@@ -131,6 +142,11 @@ export function rcLock(r: RcRow, f: RcField): string {
     if (r.cancelled) return "Chuyến đã hủy";
     if (f === "cont" && r.containerNo.includes(",")) return "Xe ghép nhiều cont: sửa số cont ở Điều phối / Quản lý chuyến";
     return "";
+  }
+  if (isPaidField(f)) {
+    // Đánh dấu đã thanh toán không đổi tiền: tick được cả khi chuyến đã lập công nợ
+    if (r.cancelled) return "Chuyến đã hủy";
+    return r.fees[f.slice(5)]?.amount ? "" : "Chưa có phí này: nhập số tiền trước";
   }
   if (f.startsWith("fee:")) return r.feeLock || r.fees[f.slice(4)]?.lock || "";
   if (f.startsWith("feeref:")) {
