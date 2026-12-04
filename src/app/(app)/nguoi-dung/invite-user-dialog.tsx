@@ -16,25 +16,36 @@ const schema = z.object({
   roleCodes: z.array(z.string()).min(1, "Chọn ít nhất một vai trò"),
   driverId: z.string().optional(),
   note: z.string().max(500, "Tối đa 500 ký tự").optional(),
+  customerIds: z.array(z.string()).optional(),
 });
 type FormValues = z.infer<typeof schema>;
 
 export function InviteUserDialog({
   roles,
   drivers,
+  customers,
 }: {
   roles: { id: string; code: string; name: string; description: string | null; perms: string[] }[];
   drivers: { id: string; code: string; full_name: string }[];
+  customers: { id: string; code: string; name: string }[];
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
-  const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { email: "", roleCodes: [], driverId: "", note: "" } });
+  const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { email: "", roleCodes: [], driverId: "", note: "", customerIds: [] } });
   const selected = useWatch({ control: form.control, name: "roleCodes" }) ?? [];
   const isDriver = selected.includes("driver");
+  const isCustomer = selected.includes("customer_statement");
+  const pickedCustomers = useWatch({ control: form.control, name: "customerIds" }) ?? [];
+  const [custQ, setCustQ] = useState("");
+  const custTerm = custQ.trim().toLowerCase();
 
   function onSubmit(values: FormValues) {
     startTransition(async () => {
-      const res = await inviteUser({ ...values, driverId: isDriver ? values.driverId : "" });
+      if (isCustomer && !(values.customerIds ?? []).length) {
+        form.setError("customerIds", { message: "Chọn ít nhất một công ty khách được xem bảng kê" });
+        return;
+      }
+      const res = await inviteUser({ ...values, driverId: isDriver ? values.driverId : "", customerIds: isCustomer ? values.customerIds : [] });
       if (res.ok) {
         toast.success(res.message);
         form.reset();
@@ -97,6 +108,28 @@ export function InviteUserDialog({
                 ))}
               </NativeSelect>
               <p className="text-xs text-muted-foreground">Tài xế chỉ thấy các chuyến được phân công cho hồ sơ này.</p>
+            </div>
+          ) : null}
+          {isCustomer ? (
+            <div className="space-y-1.5">
+              <Label>Công ty được xem bảng kê</Label>
+              <Input value={custQ} onChange={(e) => setCustQ(e.target.value)} placeholder="Tìm: VAP, PLA, DAM…" />
+              <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
+                {customers
+                  .filter((c) => !custTerm || pickedCustomers.includes(c.id) || `${c.code} ${c.name}`.toLowerCase().includes(custTerm))
+                  .map((c) => (
+                    <label key={c.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                      <input type="checkbox" value={c.id} {...form.register("customerIds")} />
+                      <span className="font-medium">{c.code}</span> – {c.name}
+                    </label>
+                  ))}
+                {!customers.length ? <p className="text-sm text-muted-foreground">Chưa có khách hàng.</p> : null}
+              </div>
+              {form.formState.errors.customerIds ? (
+                <p className="text-xs text-destructive">{form.formState.errors.customerIds.message}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">Tài khoản chỉ thấy bảng kê của các công ty được tích (đang chọn {pickedCustomers.length}).</p>
+              )}
             </div>
           ) : null}
           <div className="space-y-1.5">
