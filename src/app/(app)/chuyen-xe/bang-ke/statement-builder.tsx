@@ -13,6 +13,7 @@ import {
   STATEMENT_STATUS_OPTIONS,
   defaultCarrierStatementConfig,
   defaultStatementConfig,
+  feeKeysWithData,
   formatStatementCell,
   isSummed,
   monthRange,
@@ -90,7 +91,8 @@ export function StatementBuilder({
   const carrier = variant === "carrier";
   /** Đối tác của bảng kê: khách hàng, hoặc nhà xe 3PL */
   const partyId = (carrier ? filters.nx : filters.kh) ?? "";
-  const defaultConfig = (catalog: StatementData["catalog"]) => (carrier ? defaultCarrierStatementConfig(catalog) : defaultStatementConfig(catalog));
+  const defaultConfig = (catalog: StatementData["catalog"]) =>
+    carrier ? defaultCarrierStatementConfig(catalog) : defaultStatementConfig(catalog, feeKeysWithData(catalog, data.rows));
 
   // Mẫu gắn với khách đang chọn; "Tất cả" (tài khoản khách nhiều công ty) thì lấy mẫu gắn với một trong các công ty đó
   const templateFor = (kh: string) =>
@@ -376,7 +378,9 @@ export function StatementBuilder({
         </Card>
         )}
 
-        {!readOnly && panel === "cot" ? <ColumnsPanel catalog={data.catalog} config={config} update={update} totalKey={carrier ? "c_total" : "amount_due"} /> : null}
+        {!readOnly && panel === "cot" ? (
+          <ColumnsPanel catalog={data.catalog} config={config} update={update} totalKey={carrier ? "c_total" : "amount_due"} feeKeys={carrier ? [] : feeKeysWithData(data.catalog, data.rows)} />
+        ) : null}
         {!readOnly && panel === "dau-trang" ? <HeaderPanel config={config} update={update} carrier={carrier} /> : null}
         {!readOnly && panel === "luu" ? (
           <SavePanel
@@ -589,11 +593,14 @@ function ColumnsPanel({
   config,
   update,
   totalKey,
+  feeKeys,
 }: {
   catalog: StatementData["catalog"];
   config: StatementConfig;
   update: (p: Partial<StatementConfig>) => void;
   totalKey: string;
+  /** Cột từng loại phí có số tiền trong kỳ */
+  feeKeys: string[];
 }) {
   const [q, setQ] = useState("");
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -601,7 +608,9 @@ function ColumnsPanel({
   const visibleKeys = visible.map((c) => c.key);
   const term = norm(q.trim());
   const hidden = catalog.filter((c) => !visibleKeys.includes(c.key) && (!term || norm(`${c.label} ${c.group}`).includes(term)));
-  const groups = [...new Set(hidden.map((c) => c.group))];
+  // Nhóm "Từng loại phí" (phí hạ, phí nâng, phí cược cont, bốc xếp…) đưa lên đầu cho dễ thấy
+  const groups = [...new Set(hidden.map((c) => c.group))].sort((a, b) => Number(b.startsWith("Từng loại phí")) - Number(a.startsWith("Từng loại phí")));
+  const missingFees = feeKeys.filter((k) => !visibleKeys.includes(k));
   const setCols = (keys: string[]) => update({ columns: keys });
   const move = (i: number, d: number) => {
     const j = i + d;
@@ -728,6 +737,11 @@ function ColumnsPanel({
       <div>
         <div className="mb-1 text-sm font-medium">Thêm cột</div>
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm cột: số cont, phí nâng, tài xế…" className="mb-2" />
+        {missingFees.length ? (
+          <Button size="sm" className="mb-2" onClick={() => setCols([...visibleKeys.filter((k) => k !== totalKey), ...missingFees, ...(visibleKeys.includes(totalKey) ? [totalKey] : [])])}>
+            + Thêm {missingFees.length} loại phí có số liệu trong kỳ (chi tiết từng phí)
+          </Button>
+        ) : null}
         <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
           {groups.map((g) => (
             <div key={g}>

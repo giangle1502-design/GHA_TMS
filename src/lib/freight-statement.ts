@@ -68,6 +68,7 @@ export const BASE_STATEMENT_COLUMNS: StatementColumn[] = [
   { key: "fuel_support_rate", label: "% dầu", kind: "percent", group: "Cước", width: 8 },
   { key: "fuel_support_amount", label: "Hỗ trợ dầu", kind: "money", group: "Cước", width: 13 },
   { key: "surcharge_amount", label: "Phụ phí bảng giá", kind: "money", group: "Cước", width: 13 },
+  { key: "freight_total", label: "Cước vận chuyển (gồm dầu)", kind: "money", group: "Cước", width: 14 },
   { key: "transport_fee", label: "Phí vận chuyển", kind: "money", group: "Tổng theo nhóm phí", width: 14 },
   { key: "pass_through_fee", label: "Phí chi hộ", kind: "money", group: "Tổng theo nhóm phí", width: 13 },
   { key: "declaration_fee", label: "Phí tờ khai", kind: "money", group: "Tổng theo nhóm phí", width: 13 },
@@ -158,8 +159,19 @@ function contColumn(catalog: StatementColumn[]): string {
   return cf?.key ?? "container_no";
 }
 
-export function defaultStatementConfig(catalog: StatementColumn[]): StatementConfig {
-  const cols = [...DEFAULT_STATEMENT_COLUMNS];
+/**
+ * Mẫu mặc định ghi CHI TIẾT từng loại phí (LE 04/12/2026): Cước vận chuyển (gồm dầu) + một cột cho mỗi loại phí
+ * có số liệu trong kỳ (phí hạ, phí nâng, phí cược cont, bốc xếp…) thay cho các cột tổng theo nhóm phí.
+ * feeKeys = các cột fee_<id> có số tiền trong kỳ (không truyền thì giữ các cột tổng theo nhóm như cũ).
+ */
+export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: string[]): StatementConfig {
+  let cols = [...DEFAULT_STATEMENT_COLUMNS];
+  if (feeKeys) {
+    const groupTotals = ["transport_fee", "pass_through_fee", "declaration_fee", "loading_fee"];
+    const at = cols.indexOf("transport_fee");
+    cols = cols.filter((k) => !groupTotals.includes(k));
+    cols.splice(at, 0, "freight_total", ...catalog.filter((c) => feeKeys.includes(c.key)).map((c) => c.key));
+  }
   cols.splice(2, 0, contColumn(catalog));
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
@@ -453,4 +465,9 @@ export function vndInWords(amount: number): string {
   }
   const s = `${amount < 0 ? "âm " : ""}${words.join(" ")} đồng`.replace(/\s+/g, " ").trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** Các cột "từng loại phí" (fee_<id>) có số tiền khác 0 ở ít nhất một chuyến */
+export function feeKeysWithData(catalog: StatementColumn[], rows: { cells: Record<string, unknown> }[]): string[] {
+  return catalog.filter((c) => c.key.startsWith("fee_") && rows.some((r) => Number(r.cells[c.key] ?? 0) !== 0)).map((c) => c.key);
 }
