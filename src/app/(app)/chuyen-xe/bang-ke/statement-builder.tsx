@@ -432,7 +432,11 @@ export function StatementBuilder({
       </div>
 
       {!customer ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground print:hidden">{carrier ? "Chọn nhà xe 3PL để lập bảng kê." : "Chọn khách hàng để lập bảng kê cước."}</Card>
+        <Card className="p-8 text-center text-sm text-muted-foreground print:hidden">{carrier
+            ? "Chọn nhà xe 3PL để lập bảng kê."
+            : readOnly && !customers.length
+              ? "Tài khoản của bạn chưa được gán khách hàng nào nên chưa xem được bảng kê. Vui lòng báo GHA gán công ty cho tài khoản này."
+              : "Chọn khách hàng để lập bảng kê cước."}</Card>
       ) : (
         <Card className="overflow-x-auto p-4 print:overflow-visible print:border-0 print:p-0 print:shadow-none">
           <div className="statement mx-auto min-w-fit bg-white print:min-w-0 text-[12px] leading-snug text-black print:text-[10px]" style={{ fontFamily: '"Times New Roman", Times, serif' }}>

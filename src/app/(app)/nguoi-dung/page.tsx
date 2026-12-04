@@ -41,11 +41,17 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
     .filter((r) => r.code !== "super_admin" || me.roles.some((x) => x.code === "super_admin"))
     .map((r) => ({ ...r, perms: permsOf(r.id) }));
 
-  let drivers: { id: string; code: string; full_name: string }[] = [];
-  if (canCreate && me.permissions.has("drivers.view")) {
-    const { data } = await supabase.from("drivers").select("id, code, full_name").is("profile_id", null).neq("status", "terminated").order("code");
-    drivers = data ?? [];
-  }
+  // Hồ sơ tài xế chưa gắn tài khoản + khách hàng (để chọn công ty cho tài khoản khách lúc cấp quyền)
+  const [driversRes, customersRes] = await Promise.all([
+    canCreate && me.permissions.has("drivers.view")
+      ? supabase.from("drivers").select("id, code, full_name").is("profile_id", null).neq("status", "terminated").order("code")
+      : Promise.resolve({ data: [] as { id: string; code: string; full_name: string }[] }),
+    canCreate
+      ? supabase.from("customers").select("id, code, name").eq("status", "active").order("code").limit(3000)
+      : Promise.resolve({ data: [] as { id: string; code: string; name: string }[] }),
+  ]);
+  const drivers = (driversRes.data ?? []) as { id: string; code: string; full_name: string }[];
+  const customers = (customersRes.data ?? []) as { id: string; code: string; name: string }[];
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "users", label: "Người dùng" },
@@ -58,7 +64,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
       <PageHeader
         title="Người dùng và phân quyền"
         description="Chỉ email được cấp quyền mới truy cập được dữ liệu. Người dùng đăng nhập bằng tài khoản Google của email đó."
-        actions={canCreate ? <InviteUserDialog roles={assignableRoles} drivers={drivers} /> : null}
+        actions={canCreate ? <InviteUserDialog roles={assignableRoles} drivers={drivers} customers={customers} /> : null}
       />
       <div className="mb-4 flex gap-1 border-b">
         {tabs.map((t) => (
@@ -86,14 +92,14 @@ async function UsersTab({ q, canUpdate, meId }: { q?: string; canUpdate: boolean
   const supabase = await createClient();
   let query = supabase
     .from("profiles")
-    .select("id, email, full_name, status, created_at, last_seen_at, user_roles!user_roles_user_id_fkey(roles(code, name))")
+    .select("id, email, full_name, status, created_at, last_seen_at, user_roles!user_roles_user_id_fkey(roles(code, name)), user_customers!user_customers_user_id_fkey(customers(code))")
     .order("status", { ascending: false })
     .order("created_at", { ascending: false })
     .limit(200);
   if (q) query = query.or(`email.ilike.%${q.replace(/[%,()]/g, "")}%,full_name.ilike.%${q.replace(/[%,()]/g, "")}%`);
   const { data, error } = await query;
   if (error) throw error;
-  type Row = { id: string; email: string; full_name: string | null; status: string; created_at: string; user_roles: { roles: { code: string; name: string } | null }[] };
+  type Row = { id: string; email: string; full_name: string | null; status: string; created_at: string; user_roles: { roles: { code: string; name: string } | null }[]; user_customers: { customers: { code: string } | null }[] };
   const rows = (data ?? []) as unknown as Row[];
 
   return (
@@ -136,6 +142,17 @@ async function UsersTab({ q, canUpdate, meId }: { q?: string; canUpdate: boolean
                     ))}
                     {u.user_roles.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : null}
                   </div>
+                  {u.user_roles.some((r) => r.roles?.code === "customer_statement") ? (
+                    (u.user_customers ?? []).length ? (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        Xem: {(u.user_customers ?? []).map((c) => c.customers?.code).filter(Boolean).join(", ")}
+                      </div>
+                    ) : (
+                      <Link href={`/nguoi-dung/${u.id}`} className="mt-1 block text-xs font-medium text-destructive underline">
+                        Chưa gán công ty: khách sẽ không thấy bảng kê
+                      </Link>
+                    )
+                  ) : null}
                 </TableCell>
                 <TableCell>
                   <Badge variant={STATUS[u.status]?.variant ?? "outline"}>{STATUS[u.status]?.label ?? u.status}</Badge>
