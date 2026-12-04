@@ -89,6 +89,8 @@ export function homePathFor(user: CurrentUser): string {
   if (user.permissions.has("dashboard.view")) return "/tong-quan";
   // Tài khoản khách chỉ xem bảng kê
   if (user.permissions.has("statements.view") && !user.permissions.has("shipments.view")) return "/chuyen-xe/bang-ke";
+  // Tài khoản khách chỉ xem chuyến rút gọn
+  if (user.permissions.has("customer_trips.view") && !user.permissions.has("shipments.view")) return "/chuyen-xe/theo-doi";
   // Tài khoản nhà xe 3PL: trang đăng ký xe
   if (user.permissions.has("carrier_portal.use") && !user.permissions.has("dispatch.view")) return "/nha-xe";
   // Thủ kho GHA: trang kho (cont về / đi trong ngày)
