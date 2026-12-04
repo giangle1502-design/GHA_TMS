@@ -205,6 +205,7 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
       fuel_support_rate: num(r.fuel_support_rate),
       fuel_support_amount: num(r.fuel_support_amount),
       surcharge_amount: num(r.surcharge_amount),
+      freight_total: num(Number(r.freight_amount ?? 0) + Number(r.surcharge_amount ?? 0) + Number(r.fuel_support_amount ?? 0)),
       transport_fee: num(r.transport_fee ?? Number(r.freight_amount) + Number(r.surcharge_amount) + Number(r.fuel_support_amount)),
       pass_through_fee: num(r.pass_through_fee ?? 0),
       declaration_fee: num(r.declaration_fee ?? 0),
