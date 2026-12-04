@@ -497,15 +497,22 @@ function itemKg(i: { quantity: number | null; unit: string | null; weight_kg: nu
 /** Mã hàng của từng chuyến (tổng tấn + chi tiết "37MK10: 5 tấn, 190K2M: 5 tấn") và ghi chú đơn nội bộ */
 async function loadTripExtras(supabase: SupabaseClient, rows: ShipmentListRow[], portal: boolean): Promise<Map<string, TripExtra>> {
   const out = new Map<string, TripExtra>(rows.map((r) => [r.id, { tons: null, detail: null, orderNote: null, cont: null }]));
-  // Tài khoản khách không đọc được hàng hóa / đơn hàng gốc
-  if (portal || !rows.length) return out;
-  const ids = rows.map((r) => r.id);
-  const orderIds = [...new Set(rows.map((r) => r.order_id).filter(Boolean))];
+  if (!rows.length) return out;
   type Item = { shipment_id: string; item_code: string | null; item_name: string | null; quantity: number | null; unit: string | null; weight_kg: number | null };
   const items = new Map<string, Item[]>();
   const notes = new Map<string, string | null>();
   const conts = new Map<string, string | null>();
   const jobs: Promise<void>[] = [];
+  if (portal) {
+    // Tài khoản khách không đọc được bảng hàng hóa / đơn hàng gốc: view bảng kê có sẵn số cont + mã hàng (SQL 9052).
+    // Ghi chú nội bộ của đơn không đưa cho khách.
+    for (const r of rows as (ShipmentListRow & { container_no?: string | null; goods_items?: Omit<Item, "shipment_id">[] | null })[]) {
+      conts.set(r.id, r.container_no?.trim() || null);
+      items.set(r.id, (r.goods_items ?? []).map((it) => ({ ...it, shipment_id: r.id })));
+    }
+  }
+  const ids = portal ? [] : rows.map((r) => r.id);
+  const orderIds = portal ? [] : [...new Set(rows.map((r) => r.order_id).filter(Boolean))];
   for (let i = 0; i < ids.length; i += 150) {
     const c = ids.slice(i, i + 150);
     jobs.push(
