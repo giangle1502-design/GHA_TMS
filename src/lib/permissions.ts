@@ -1,4 +1,4 @@
-// Danh mục quyền – phải khớp với supabase/migrations/20261016000002_rbac.sql và các migration thêm quyền sau (0040, 0044, 0068, GHA 9001, 9011, 9016, 9030)
+// Danh mục quyền – phải khớp với supabase/migrations/20261016000002_rbac.sql và các migration thêm quyền sau (0040, 0044, 0068, GHA 9001, 9011, 9016, 9030, 9053)
 // (kiểm thử tests/permissions.test.ts đối chiếu tự động).
 
 export const MODULE_ACTIONS = {
@@ -33,6 +33,7 @@ export const MODULE_ACTIONS = {
   carriers: ["view"],
   overhead: ["view", "create", "update", "delete", "export"],
   statements: ["view", "export"],
+  customer_trips: ["view"],
   inventory: ["view", "create", "update", "delete", "export"],
   carrier_portal: ["use"],
 } as const;
@@ -79,6 +80,7 @@ export const MODULE_LABELS: Record<ModuleKey, string> = {
   carriers: "Nhà xe 3-PL",
   overhead: "Chi phí ngoài chuyến, báo cáo thuế",
   statements: "Bảng kê cước (tài khoản khách)",
+  customer_trips: "Chuyến của khách – rút gọn (tài khoản khách)",
   inventory: "Kho GHA (nhập xuất tồn)",
   carrier_portal: "Cổng nhà xe 3PL",
 };
