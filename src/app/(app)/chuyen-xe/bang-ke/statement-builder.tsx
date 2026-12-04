@@ -92,8 +92,11 @@ export function StatementBuilder({
   const partyId = (carrier ? filters.nx : filters.kh) ?? "";
   const defaultConfig = (catalog: StatementData["catalog"]) => (carrier ? defaultCarrierStatementConfig(catalog) : defaultStatementConfig(catalog));
 
-  const pickTemplate = (kh: string, wanted?: string) =>
-    templates.find((t) => t.id === wanted) ?? templates.find((t) => t.config.customerId && t.config.customerId === kh) ?? null;
+  // Mẫu gắn với khách đang chọn; "Tất cả" (tài khoản khách nhiều công ty) thì lấy mẫu gắn với một trong các công ty đó
+  const templateFor = (kh: string) =>
+    templates.find((t) => t.config.customerId && t.config.customerId === kh) ??
+    (kh === STATEMENT_ALL_CUSTOMERS ? templates.find((t) => t.config.customerId && customers.some((c) => c.id === t.config.customerId)) : undefined);
+  const pickTemplate = (kh: string, wanted?: string) => templates.find((t) => t.id === wanted) ?? templateFor(kh) ?? null;
   const first = pickTemplate(partyId, initialTemplateId);
   const [templateId, setTemplateId] = useState<string>(first?.id ?? "");
   const [config, setConfig] = useState<StatementConfig>(() => first?.config ?? defaultConfig(data.catalog));
@@ -107,7 +110,7 @@ export function StatementBuilder({
   if (prevKh !== partyId) {
     setPrevKh(partyId);
     setExcluded(new Set());
-    const t = templates.find((x) => x.config.customerId && x.config.customerId === partyId);
+    const t = templateFor(partyId);
     if (t && !dirty) {
       setTemplateId(t.id);
       setConfig(t.config);
