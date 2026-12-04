@@ -438,7 +438,7 @@ export function StatementBuilder({
               ? "Tài khoản của bạn chưa được gán khách hàng nào nên chưa xem được bảng kê. Vui lòng báo GHA gán công ty cho tài khoản này."
               : "Chọn khách hàng để lập bảng kê cước."}</Card>
       ) : (
-        <Card className="overflow-x-auto p-4 print:overflow-visible print:border-0 print:p-0 print:shadow-none">
+        <Card className="max-h-[calc(100dvh-8rem)] overflow-auto p-4 print:max-h-none print:overflow-visible print:border-0 print:p-0 print:shadow-none">
           <div className="statement mx-auto min-w-fit bg-white print:min-w-0 text-[12px] leading-snug text-black print:text-[10px]" style={{ fontFamily: '"Times New Roman", Times, serif' }}>
             {/* Đầu trang: khách hàng | tiêu đề | Khánh Hà */}
             <div className="mb-3 grid grid-cols-[1fr_1.3fr_1fr] items-start gap-4">
@@ -459,7 +459,8 @@ export function StatementBuilder({
             </div>
 
             <table className="w-full border-collapse print:!min-w-0" style={{ minWidth: totalW * PX }}>
-              <thead className="sticky top-0 print:static">
+              {/* Khung bảng kê tự cuộn dọc + ngang nên dòng tiêu đề cột đứng yên khi cuộn; khi in tiêu đề lặp mỗi trang */}
+              <thead className="sticky top-0 z-20 print:static print:table-header-group">
                 <tr>
                   {readOnly ? null : (
                   <th className="w-7 border border-black bg-black px-1 print:hidden" title="Bỏ tích để không đưa chuyến vào bảng kê">
