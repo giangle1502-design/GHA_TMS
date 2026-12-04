@@ -4,21 +4,20 @@ import { createClient } from "@/lib/supabase/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { PriceNav } from "@/components/pricing/price-nav";
 import { todayVN } from "@/lib/format";
+import { loadTableView } from "@/lib/entities/server";
 import type { TruckRateCard } from "@/lib/truck-rate";
 import { TruckRates } from "./truck-rates";
 
 export const metadata: Metadata = { title: "Bảng giá xe tải" };
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ id?: string; sua?: string; moi?: string }> }) {
   const me = await requirePagePermission("price_lists.view");
-  const { id } = await searchParams;
+  const { id, sua, moi } = await searchParams;
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("truck_rate_cards")
-    .select("*, customer:customers(name)")
-    .order("status")
-    .order("effective_from", { ascending: false })
-    .order("code");
+  const [{ data, error }, zoneView] = await Promise.all([
+    supabase.from("truck_rate_cards").select("*, customer:customers(name)").order("status").order("effective_from", { ascending: false }).order("code"),
+    loadTableView(supabase, "truck_zone_rates", me.id),
+  ]);
   const missing = error && /truck_rate_cards/.test(error.message ?? "");
   if (error && !missing) throw error;
   const cards = ((data ?? []) as (TruckRateCard & { customer?: { name: string } | null })[]).map(({ customer, ...c }) => ({
@@ -29,7 +28,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ i
     <>
       <PageHeader
         title="Bảng giá xe tải"
-        description="Đơn giá CHƯA hỗ trợ dầu theo khoảng km × trọng tải, phí bốc xếp theo trọng tải và hệ số hỗ trợ dầu theo giá dầu. Cước = Đơn giá × (1 + % hỗ trợ dầu). Giá nội bộ: tài khoản khách hàng không xem được."
+        description="Nhiều bảng giá có tên, chọn bảng giá khi Nhập cước: kiểu km × trọng tải (đ/chuyến) hoặc theo khu vực giao (đ/tấn). Giá trong bảng là đơn giá CHƯA hỗ trợ dầu; Cước = Đơn giá × (1 + % hỗ trợ dầu), % dầu theo giá dầu. Giá nội bộ: tài khoản khách hàng không xem được."
       />
       <PriceNav active="xe-tai" />
       {missing ? (
@@ -40,6 +39,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ i
         <TruckRates
           cards={cards}
           initialId={id ?? null}
+          initialEdit={moi === "khu-vuc" ? "new_zone" : moi ? "new_km" : sua ? "edit" : null}
+          zoneView={zoneView}
           today={todayVN()}
           canCreate={me.permissions.has("price_lists.create")}
           canUpdate={me.permissions.has("price_lists.update")}

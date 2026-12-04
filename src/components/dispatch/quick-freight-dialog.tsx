@@ -488,7 +488,7 @@ export function QuickFreightDialog({
             </fieldset>
 
             {tab === "price" && data.canSeePrices && data.canEditFees ? (
-              <PricePanel shipmentId={data.id} fuel={rate} onChoose={choosePrice} />
+              <PricePanel shipmentId={data.id} fuel={rate} pricingUnit={data.pricingUnit} onChoose={choosePrice} />
             ) : null}
 
             {data.carrier ? (
