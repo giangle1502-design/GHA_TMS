@@ -5,7 +5,15 @@
 export type RcFeeRole = "freight" | "pass_through" | "declaration" | "loading" | "other";
 
 /** Một loại phí thu khách thành một cột nhập */
-export type RcFeeCol = { id: string; name: string; role: RcFeeRole; used: boolean; refUsed: boolean };
+export type RcFeeCol = {
+  id: string;
+  name: string;
+  role: RcFeeRole;
+  used: boolean;
+  refUsed: boolean;
+  /** Có dòng chi hộ trả 3PL thuộc loại phí này */
+  c3Used?: boolean;
+};
 
 /** Ô nhập được trên bảng / trong file Excel */
 export type RcField =
@@ -96,6 +104,12 @@ export type RcRow = {
     loading: number;
     lock: { freight?: string; pass?: string; other?: string };
   };
+  /** Chi hộ trả 3PL theo loại phí ("" = dòng chưa ghi loại phí) */
+  c3PassBy: Record<string, number>;
+  /** Chênh lệch chi hộ thu khách ↔ trả 3PL theo loại phí (trống = khớp / không phải xe 3PL) */
+  passDiff: string;
+  /** Chi hộ thu khách − chi hộ trả 3PL (xe 3PL) */
+  passDiffAmount: number;
   expApproved: number;
   expPending: number;
   cost: number;

@@ -11,7 +11,7 @@ import { QuickFreightDialog } from "@/components/dispatch/quick-freight-dialog";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
-import { findRevenueCostRows, matchDepotNames, saveRevenueCost, setRcPassFlag } from "@/lib/finance/revenue-cost-actions";
+import { alignRcPassCarrier, findRevenueCostRows, matchDepotNames, saveRevenueCost, setRcPassFlag } from "@/lib/finance/revenue-cost-actions";
 import { isPaidField, isPaidText, isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
@@ -251,6 +251,33 @@ export function RevenueCostGrid({
         render: (r) => (r.is3pl ? money(r.c3.freight) : <Na />),
       }),
       c3("c3_pass", "Chi hộ trả 3PL", "c3pass", "Nâng, hạ… nhà xe 3PL trả thay. Không trừ lời/lỗ vì đã thu lại khách"),
+      // Chi hộ trả 3PL theo từng loại phí: để đối chiếu với từng phí chi hộ thu khách (bảng kê 3PL cũng tách theo loại phí)
+      ...feeCols
+        .filter((t) => t.role === "pass_through")
+        .map((t) =>
+          calc(`c3p_${t.id}`, `Chi hộ 3PL: ${t.name}`, "cost", `Khoản "${t.name}" nhà xe 3PL trả thay (bảng kê 3PL cột ${t.name}). Sửa ở nút Nhập cước → Chi phí 3PL`, (r) => r.c3PassBy[t.id] || null, {
+            render: (r) => (r.is3pl ? money(r.c3PassBy[t.id]) : <Na />),
+            defaultHidden: !t.c3Used,
+          }),
+        ),
+      calc("c3p_none", "Chi hộ 3PL: chưa ghi loại phí", "cost", "Khoản chi hộ 3PL chưa chọn loại phí: bảng kê 3PL không đưa vào cột phí nào. Nên mở Nhập cước → Chi phí 3PL để chọn loại phí", (r) => r.c3PassBy[""] || null, {
+        render: (r) => (r.is3pl ? money(r.c3PassBy[""]) : <Na />),
+        defaultHidden: true,
+      }),
+      calc("pass_diff_amount", "Lệch chi hộ (khách − 3PL)", "sum", "Chi hộ thu khách trừ chi hộ trả 3PL (xe 3PL). Khác 0 = bảng kê khách và bảng kê 3PL không khớp", (r) => (r.passDiff ? r.passDiffAmount : null), {
+        render: (r) => (r.passDiff ? <span className="font-medium text-destructive">{formatNumber(r.passDiffAmount)}</span> : ""),
+      }),
+      {
+        key: "pass_diff",
+        label: "Chi hộ lệch 3PL",
+        width: 260,
+        tone: "sum",
+        hint: "Loại phí chi hộ có số tiền thu khách khác số tiền trả 3PL (kể cả ghi khác loại phí, ví dụ khách ghi Phí nâng, 3PL ghi Phí cược cont)",
+        value: (r) => r.passDiff,
+        render: function PassDiff(r: RcRow) {
+          return r.passDiff ? <PassDiffCell row={r} editable={canEdit} /> : "";
+        },
+      },
       c3Text("c3_pass_ref", "Số HĐ chi hộ 3PL", "c3passref", "Số hóa đơn khoản chi hộ nhà xe 3PL trả thay. Bấm ô để gõ (cần có số Chi hộ trả 3PL trước)"),
       c3Text("c3_invoice", "Số HĐ nhà xe 3PL", "c3inv", "Số hóa đơn nhà xe 3PL xuất cho GHA (công nợ phải trả). Bấm ô để gõ (cần có Cước trả 3PL trước)"),
       c3("c3_other", "Chi phí khác trả 3PL", "c3other", "Neo xe, vé… trả nhà xe 3PL (không gồm bốc xếp). Trừ vào lời/lỗ", { defaultHidden: true }),
@@ -402,6 +429,37 @@ function PaidCell({ row, field, name, editable }: { row: RcRow; field: RcField; 
   );
 }
 
+/** Chi hộ thu khách ≠ chi hộ trả 3PL: ghi rõ loại phí lệch + nút đặt chi hộ 3PL theo thu khách */
+function PassDiffCell({ row, editable }: { row: RcRow; editable: boolean }) {
+  const { applyRows, reload } = useRcLive();
+  const [pending, start] = useTransition();
+  return (
+    <div className="flex items-start gap-1">
+      <span className="min-w-0 flex-1 whitespace-normal text-xs text-destructive">{row.passDiff}</span>
+      {editable && !row.cancelled ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-6 shrink-0 px-1.5 text-xs"
+          disabled={pending}
+          title={`Đặt chi hộ trả 3PL của chuyến ${row.code} bằng đúng phí chi hộ thu khách (theo từng loại phí). Nếu số thu khách sai, sửa ô phí chi hộ thu khách: chi hộ 3PL tự đổi theo`}
+          onClick={() =>
+            start(async () => {
+              const res = await alignRcPassCarrier({ ids: row.ids });
+              if (!res.ok) return void toast.error(`${row.code}: ${res.error}`);
+              toast.success(`${row.code}: ${res.message}`);
+              if (res.data?.rows?.length) applyRows(res.data.rows);
+              else reload();
+            })
+          }
+        >
+          {pending ? <Loader2 className="size-3 animate-spin" /> : null} Lấy theo thu khách
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Ô tick "Có chi hộ": hiện ngay khi tick, lưu nền, bảng nhận lại dòng đã tính lại */
 function PassFlagCell({ row, editable }: { row: RcRow; editable: boolean }) {
   const { applyRows, reload } = useRcLive();
@@ -507,6 +565,10 @@ function MoneyCell({ row, field, percent, editable }: { row: RcRow; field: RcFie
     }
     if (percent && n !== null && n > 100) {
       toast.error("% dầu từ 0 đến 100");
+      return false;
+    }
+    if (!percent && n !== null && n > 0 && n < 1000) {
+      toast.error(`Số tiền ${formatNumber(n)} đ quá nhỏ, có thể gõ thiếu "000" (ví dụ ${formatNumber(n * 1000)}). Gõ đủ số tiền`);
       return false;
     }
     saver.set({ shipmentId: row.id, code: row.code, field, value: n });
@@ -887,6 +949,10 @@ async function readXlsx(file: File, current: RcRow[], editable: Col[]): Promise<
       }
       if (percent && v !== null && v > 100) {
         problems.push({ line: i, code, text: `${c.label}: ${v} vượt 100%` });
+        continue;
+      }
+      if (!percent && v !== null && v > 0 && v < 1000) {
+        problems.push({ line: i, code, text: `${c.label}: ${formatNumber(v)} đ quá nhỏ, có thể thiếu "000" (bỏ qua)` });
         continue;
       }
       const before = rcValue(r, f);
