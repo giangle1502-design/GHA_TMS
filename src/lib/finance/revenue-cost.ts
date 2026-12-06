@@ -8,6 +8,7 @@ type FeeLine = { shipment_id: string; fee_type_id: string | null; amount: number
 type CarrierLine = {
   shipment_id: string;
   cost_kind: "freight" | "pass_through" | "other";
+  fee_type_id: string | null;
   amount: number | string;
   ref_no: string | null;
   unit_price: number | string | null;
@@ -18,6 +19,8 @@ type ExpLine = { shipment_id: string; amount: number | string; status: string };
 
 const chunks = <T,>(a: T[], n = 200) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const num = (v: unknown) => Number(v) || 0;
+const fmtN = (n: number) => new Intl.NumberFormat("en-US").format(Math.round(n));
+const is3plOf = (g: ShipmentListRow, carrierLineCount: number) => Boolean(g.carrier_supplier_id) || carrierLineCount > 0;
 const MULTI = "Nhiều dòng cùng loại (hoặc nằm ở chuyến ghép khác): sửa ở khung Nhập cước";
 
 /** Đọc theo từng phần 200 chuyến (giới hạn độ dài URL), các phần chạy song song */
@@ -42,12 +45,12 @@ async function collect<T>(ids: string[], q: (part: string[]) => PromiseLike<{ da
  */
 export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentListRow[], opts: { canView3pl: boolean }) {
   const ids = list.map((r) => r.id);
-  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines, paidLines] = await Promise.all([
+  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines, paidLines, skipLines] = await Promise.all([
     supabase.from("fee_types").select("id, name, fee_group_id, sort_order, is_loading").eq("is_active", true).order("sort_order").order("name"),
     supabase.from("fee_groups").select("id, report_role, sort_order"),
     collect<FeeLine>(ids, (p) => supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount, fee_kind, ref_no").in("shipment_id", p)),
     opts.canView3pl
-      ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, amount, ref_no, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
+      ? collect<CarrierLine>(ids, (p) => supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, amount, ref_no, unit_price, fuel_pct, fee_type:fee_types(is_loading)").in("shipment_id", p))
       : Promise.resolve([] as CarrierLine[]),
     collect<ExpLine>(ids, (p) => supabase.from("shipment_expenses").select("shipment_id, amount, status").in("shipment_id", p).in("status", ["pending", "approved"]), true),
     shipmentExtras(supabase, ids),
@@ -60,7 +63,12 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       : Promise.resolve([]),
     // Phí chi hộ GHA đã thanh toán (SQL 9049; chưa chạy thì bỏ qua)
     collect<{ shipment_id: string; fee_type_id: string }>(ids, (p) => supabase.from("shipment_fee_paid").select("shipment_id, fee_type_id").in("shipment_id", p), true),
+    // Phí chi hộ "không trả 3PL" (bỏ qua ở trang Chi hộ chờ chuyển 3PL, SQL 9055; chưa chạy thì bỏ qua)
+    opts.canView3pl
+      ? collect<{ shipment_id: string; fee_type_id: string }>(ids, (p) => supabase.from("shipment_pass_carrier_skip").select("shipment_id, fee_type_id").in("shipment_id", p), true)
+      : Promise.resolve([] as { shipment_id: string; fee_type_id: string }[]),
   ]);
+  const skipSet = new Set(skipLines.map((l) => `${l.shipment_id}|${l.fee_type_id}`));
   const paidSet = new Set(paidLines.map((l) => `${l.shipment_id}|${l.fee_type_id}`));
   const payInv = new Map<string, string>();
   for (const l of payLines) if (l.invoice_no) payInv.set(l.shipment_id, l.invoice_no);
@@ -98,9 +106,11 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
 
   const role = (t: { fee_group_id: string | null }): RcFeeRole => groups.get(t.fee_group_id ?? "")?.report_role ?? "other";
   const gsort = (t: { fee_group_id: string | null }) => groups.get(t.fee_group_id ?? "")?.sort_order ?? 9999;
+  const c3Used = new Set(carrierLines.filter((l) => l.cost_kind === "pass_through" && !l.fee_type?.is_loading).map((l) => l.fee_type_id ?? ""));
   const feeCols: RcFeeCol[] = [...types]
     .sort((a, b) => gsort(a) - gsort(b) || (a.sort_order ?? 0) - (b.sort_order ?? 0))
-    .map((t) => ({ id: t.id, name: t.name, role: role(t), used: used.has(t.id), refUsed: refUsed.has(t.id) }));
+    .map((t) => ({ id: t.id, name: t.name, role: role(t), used: used.has(t.id), refUsed: refUsed.has(t.id), c3Used: c3Used.has(t.id) }));
+  const typeName = new Map(types.map((t) => [t.id, t.name]));
 
   const rows: RcRow[] = mergeLoadGroups(list).map((g) => {
     const members = rowMembers(g);
@@ -139,6 +149,38 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       loading: sum(loading),
       lock: { freight: lockOf(freight), pass: lockOf(pass), other: lockOf(other) },
     };
+    // Đối chiếu chi hộ thu khách ↔ chi hộ trả 3PL theo từng loại phí (bỏ phí khách đã đánh dấu "không trả 3PL")
+    const c3PassBy: Record<string, number> = {};
+    for (const l of pass) c3PassBy[l.fee_type_id ?? ""] = (c3PassBy[l.fee_type_id ?? ""] ?? 0) + num(l.amount);
+    let passDiff = "";
+    let passDiffAmount = 0;
+    if (opts.canView3pl && is3plOf(g, freight.length + pass.length + other.length) && !cancelled) {
+      const kh: Record<string, number> = {};
+      for (const t of feeCols)
+        if (t.role === "pass_through" && fees[t.id])
+          kh[t.id] = members.flatMap((m) => (skipSet.has(`${m.id}|${t.id}`) ? [] : (feeBy.get(`${m.id}|${t.id}`) ?? []))).reduce((a, l) => a + num(l.amount), 0);
+      const c3: Record<string, number> = { ...c3PassBy };
+      let pool = c3[""] ?? 0;
+      delete c3[""];
+      // Dòng chi hộ 3PL chưa ghi loại phí: dùng để bù phần khách cao hơn
+      for (const id of Object.keys(kh)) {
+        const gap = kh[id] - (c3[id] ?? 0);
+        if (gap > 0 && pool > 0) {
+          const take = Math.min(gap, pool);
+          c3[id] = (c3[id] ?? 0) + take;
+          pool -= take;
+        }
+      }
+      const parts: string[] = [];
+      for (const id of new Set([...Object.keys(kh), ...Object.keys(c3)])) {
+        const a = kh[id] ?? 0;
+        const b = c3[id] ?? 0;
+        if (Math.abs(a - b) >= 1) parts.push(`${typeName.get(id) ?? "Phí khác"}: khách ${fmtN(a)} / 3PL ${fmtN(b)}`);
+      }
+      if (pool >= 1) parts.push(`Chưa ghi loại phí: 3PL dư ${fmtN(pool)}`);
+      passDiff = parts.join("; ");
+      passDiffAmount = Object.values(kh).reduce((a, x) => a + x, 0) - sum(pass);
+    }
     const recovered = members.reduce((a, m) => a + (loadingRecovered.get(m.id) ?? 0), 0);
     const carrierCost = c3.freight + c3.other + c3.loading - Math.min(c3.loading, recovered);
     const e = members.reduce((a, m) => ({ approved: a.approved + (exp.get(m.id)?.approved ?? 0), pending: a.pending + (exp.get(m.id)?.pending ?? 0) }), { approved: 0, pending: 0 });
@@ -146,7 +188,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
     const cost = e.approved + carrierCost;
     const hasRevenue = revenue > 0;
     const hasCost = car.length > 0 || e.approved + e.pending > 0;
-    const is3pl = Boolean(g.carrier_supplier_id) || freight.length + pass.length + other.length > 0;
+    const is3pl = is3plOf(g, freight.length + pass.length + other.length);
     const state = hasRevenue && hasCost ? "Đã nhập đủ" : !hasRevenue && !hasCost ? "Chưa nhập" : !hasRevenue ? "Thiếu doanh thu" : "Thiếu chi phí";
     const lock = cancelled ? "Chuyến đã hủy" : billed ? "Đã lập công nợ phải thu: hủy phiếu công nợ trước khi sửa" : "";
     return {
@@ -185,6 +227,9 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       c3PassRef: [...new Set(pass.map((l) => l.ref_no).filter(Boolean))].join(", "),
       c3HasPayable: hasPay.has(head.id),
       c3,
+      c3PassBy,
+      passDiff,
+      passDiffAmount,
       expApproved: e.approved,
       expPending: e.pending,
       cost,

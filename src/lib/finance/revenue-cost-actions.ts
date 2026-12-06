@@ -448,3 +448,32 @@ export async function setRcPassFlag(input: z.input<typeof passFlagSchema>): Prom
     `${input.value ? "Đã tick" : "Đã bỏ tick"} Có chi hộ.`,
   );
 }
+
+const alignSchema = z.object({ ids: z.array(z.uuid()).min(1).max(200) });
+
+/**
+ * Nút "Lấy theo thu khách" ở cột Chi hộ lệch 3PL: đặt chi hộ trả 3PL = phí chi hộ thu khách theo từng loại phí
+ * (SQL 9056, align_pass_carrier). Trả về dòng đã tính lại.
+ */
+export async function alignRcPassCarrier(input: z.input<typeof alignSchema>): Promise<ActionResult<{ rows?: RcRow[] }>> {
+  return runAction(async () => {
+    await requirePermission("shipments.update", "dispatch.update", "receivables.create");
+    const p = alignSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("align_pass_carrier", { p_shipment_ids: p.data.ids });
+    if (error) {
+      if (error.code === "PGRST202" || error.code === "42883") throw new ActionError("CSDL chưa có chức năng này. Nhờ quản trị chạy SQL 9056.");
+      throw new ActionError(toUserMessage(error));
+    }
+    const res = data as { count: number; errors: { code: string; error: string }[] };
+    if (!res.count && res.errors?.length) throw new ActionError(res.errors.map((e) => `${e.code}: ${e.error}`).join("; "));
+    let rows: RcRow[] | undefined;
+    try {
+      rows = await loadRevenueCostRows(supabase, p.data.ids);
+    } catch {
+      rows = undefined;
+    }
+    return { rows };
+  }, "Đã đặt chi hộ 3PL theo phí chi hộ thu khách.");
+}

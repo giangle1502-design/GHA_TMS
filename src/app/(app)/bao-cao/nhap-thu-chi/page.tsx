@@ -27,6 +27,7 @@ const TABS = [
   { key: "chua-chi", label: "Chưa nhập chi phí" },
   { key: "chi-ho", label: "Có chi hộ chưa nhập phí" },
   { key: "3pl", label: "Xe thuê ngoài 3PL" },
+  { key: "lech-chi-ho", label: "Chi hộ lệch 3PL" },
   { key: "lo", label: "Chuyến lỗ" },
 ] as const;
 const MATCH: Record<string, (r: RcRow) => boolean> = {
@@ -35,6 +36,7 @@ const MATCH: Record<string, (r: RcRow) => boolean> = {
   "chua-chi": (r) => !r.hasCost,
   "chi-ho": (r) => r.passFlag && !r.passThrough,
   "3pl": (r) => r.is3pl,
+  "lech-chi-ho": (r) => Boolean(r.passDiff),
   lo: (r) => r.hasRevenue && r.profit < 0,
 };
 
@@ -108,7 +110,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
               active={loc === x.key}
               label={x.label}
               count={all.filter(MATCH[x.key]).length}
-              tone={x.key === "chua-thu" || x.key === "chua-chi" || x.key === "chi-ho" ? "warning" : x.key === "lo" ? "destructive" : undefined}
+              tone={x.key === "chua-thu" || x.key === "chua-chi" || x.key === "chi-ho" ? "warning" : x.key === "lo" || x.key === "lech-chi-ho" ? "destructive" : undefined}
             />
           ))}
         </div>
