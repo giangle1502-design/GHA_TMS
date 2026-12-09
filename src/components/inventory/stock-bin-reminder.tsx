@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
 
 export type NeedBinTrip = {
   shipment_id: string;
@@ -50,4 +51,14 @@ export async function loadNeedBinTrips(supabase: SupabaseClient, canStock: boole
   const { data, error } = await supabase.rpc("stock_trips_needing_bin", { p_limit: 200 });
   if (error) return [];
   return (data ?? []) as NeedBinTrip[];
+}
+
+/**
+ * Nhắc GHA1 / GHA2 tải riêng (đặt trong <Suspense>): bảng chính hiện ngay, dòng nhắc hiện sau khi CSDL trả lời,
+ * không bắt cả trang chờ (LE 9/12/2026: app chậm hơn Khánh Hà).
+ */
+export async function StockBinReminderAsync({ canStock }: { canStock: boolean }) {
+  if (!canStock) return null;
+  const rows = await loadNeedBinTrips(await createClient(), canStock);
+  return <StockBinReminder rows={rows} />;
 }
