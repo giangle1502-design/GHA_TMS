@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { StockBinReminder, loadNeedBinTrips } from "@/components/inventory/stock-bin-reminder";
+import { Suspense } from "react";
+import { StockBinReminderAsync } from "@/components/inventory/stock-bin-reminder";
 import { attachPayAndContainer } from "@/lib/shipment-container";
 import Link from "next/link";
 import { Ban, ClipboardPaste, FileSpreadsheet, ReceiptText } from "lucide-react";
@@ -79,7 +80,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .order("shipment_code", { ascending: false })
         .range(from, from + PAGE_SIZE - 1);
 
-  const [listRes, sumRes, view, advLabels, carriers, plName, needBin] = await Promise.all([
+  const [listRes, sumRes, view, advLabels, carriers, plName] = await Promise.all([
     listPromise,
     // Đếm theo trạng thái và cộng tiền trên toàn bộ kết quả lọc (không theo trang)
     f.adv.length || f.pl
@@ -94,7 +95,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     advRefLabels(supabase, f.adv, [...SHIPMENT_ADV_FIELDS, ...custom.adv]),
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
-    loadNeedBinTrips(supabase, me.permissions.has("inventory.create")),
   ]);
   if (listRes.error) throw listRes.error;
   if (sumRes.error) throw sumRes.error;
@@ -197,7 +197,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           </>
         }
       />
-      <StockBinReminder rows={needBin} />
+      {/* Nhắc GHA1/GHA2 tải riêng, bảng chuyến hiện trước */}
+      <Suspense fallback={null}>
+        <StockBinReminderAsync canStock={me.permissions.has("inventory.create")} />
+      </Suspense>
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
       <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} keep={{ sx: sxRaw }} />
       <div className={`mb-3 grid grid-cols-2 gap-2 ${money.other ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>
