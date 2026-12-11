@@ -230,3 +230,19 @@ export async function setStockTarget(input: { orderId?: string | null; shipmentI
     return null;
   });
 }
+
+/** Chuyển phiếu kho sang pháp nhân khác (hàng thuộc công ty khách ký hợp đồng, khác khách trên đơn). Trả về số dòng đã đổi. */
+export async function changeStockOwner(input: { entryIds: string[]; ownerId: string }): Promise<ActionResult<number>> {
+  return runAction(async () => {
+    await requirePermission("inventory.update");
+    const ids = [...new Set(input.entryIds)].filter((x) => uuid.safeParse(x).success);
+    if (!ids.length) throw new ActionError("Chưa chọn phiếu nào");
+    if (ids.length > 2000) throw new ActionError("Mỗi lần chuyển tối đa 2,000 dòng phiếu");
+    if (!uuid.safeParse(input.ownerId).success) throw new ActionError("Chọn pháp nhân nhận hàng");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("stock_change_owner", { p_entry_ids: ids, p_owner: input.ownerId });
+    if (error) throw error;
+    revalidatePath("/kho");
+    return Number(data ?? 0);
+  });
+}
