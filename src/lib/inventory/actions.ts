@@ -232,15 +232,18 @@ export async function setStockTarget(input: { orderId?: string | null; shipmentI
 }
 
 /** Chuyển phiếu kho sang pháp nhân khác (hàng thuộc công ty khách ký hợp đồng, khác khách trên đơn). Trả về số dòng đã đổi. */
-export async function changeStockOwner(input: { entryIds: string[]; ownerId: string }): Promise<ActionResult<number>> {
+export async function changeStockOwner(input: { entryIds: string[]; ownerId: string; quantity?: number | null }): Promise<ActionResult<number>> {
   return runAction(async () => {
     await requirePermission("inventory.update");
     const ids = [...new Set(input.entryIds)].filter((x) => uuid.safeParse(x).success);
     if (!ids.length) throw new ActionError("Chưa chọn phiếu nào");
     if (ids.length > 2000) throw new ActionError("Mỗi lần chuyển tối đa 2,000 dòng phiếu");
     if (!uuid.safeParse(input.ownerId).success) throw new ActionError("Chọn pháp nhân nhận hàng");
+    const q = input.quantity == null ? null : Number(input.quantity);
+    if (q != null && (!Number.isFinite(q) || q <= 0)) throw new ActionError("Số lượng chuyển phải lớn hơn 0");
+    if (q != null && ids.length !== 1) throw new ActionError("Chuyển theo số lượng: chọn đúng một dòng phiếu");
     const supabase = await createClient();
-    const { data, error } = await supabase.rpc("stock_change_owner", { p_entry_ids: ids, p_owner: input.ownerId });
+    const { data, error } = await supabase.rpc("stock_change_owner", { p_entry_ids: ids, p_owner: input.ownerId, p_quantity: q });
     if (error) throw error;
     revalidatePath("/kho");
     return Number(data ?? 0);
