@@ -48,6 +48,8 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
   const [bin, setBin] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState({ id: "", label: "" });
+  /** Số lượng chuyển (chỉ khi chọn đúng một dòng); trống = chuyển hết */
+  const [qty, setQty] = useState("");
   const [pending, start] = useTransition();
   const binCode = useMemo(() => new Map(props.bins.map((b) => [b.id, b.code])), [props.bins]);
 
@@ -65,6 +67,9 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
     [props.rows, owner, kind, product, bin],
   );
   const pickedRows = props.rows.filter((r) => picked.has(r.id));
+  const single = pickedRows.length === 1 ? pickedRows[0] : null;
+  const qtyNum = Number(qty.replace(/,/g, ""));
+  const partial = single && qty.trim() !== "" && Number.isFinite(qtyNum) && qtyNum > 0 && qtyNum < Number(single.quantity) ? qtyNum : null;
   const toggle = (id: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -116,11 +121,14 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
   function submit() {
     if (!pickedRows.length) return void toast.error("Tick chọn các phiếu cần chuyển.");
     if (!target.id) return void toast.error("Chọn pháp nhân nhận hàng.");
+    if (single && qty.trim() !== "" && (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum > Number(single.quantity)))
+      return void toast.error(`Số lượng chuyển phải từ 1 đến ${formatNumber(Number(single.quantity))}.`);
     start(async () => {
-      const r = await changeStockOwner({ entryIds: pickedRows.map((x) => x.id), ownerId: target.id });
+      const r = await changeStockOwner({ entryIds: pickedRows.map((x) => x.id), ownerId: target.id, quantity: partial });
       if (!r.ok) return void toast.error(r.error);
       toast.success(`Đã chuyển ${formatNumber(r.data ?? 0)} dòng phiếu sang ${target.label}.`);
       setPicked(new Set());
+      setQty("");
       router.refresh();
     });
   }
@@ -209,8 +217,21 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
             <Label htmlFor="pn-to">Chuyển sang pháp nhân</Label>
             <ReferenceSelect id="pn-to" refKey="customers" value={target.id} onChange={(id, label) => setTarget({ id, label })} />
           </div>
+          <div className="space-y-1">
+            <Label htmlFor="pn-qty">Số lượng chuyển</Label>
+            <Input
+              id="pn-qty"
+              inputMode="decimal"
+              className="h-9 w-36 text-right"
+              disabled={!single}
+              placeholder={single ? `Hết: ${formatNumber(Number(single.quantity))}` : "Chọn 1 dòng"}
+              title={single ? "Để trống = chuyển hết dòng này; nhập số nhỏ hơn để tách một phần sang pháp nhân mới" : "Chọn đúng một dòng phiếu để chuyển một phần"}
+              value={single ? qty : ""}
+              onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ""))}
+            />
+          </div>
           <Button className="h-9" onClick={submit} disabled={pending || !picked.size || !target.id}>
-            {pending ? <Loader2 className="animate-spin" /> : <ArrowRightLeft />} Chuyển pháp nhân
+            {pending ? <Loader2 className="animate-spin" /> : <ArrowRightLeft />} {partial ? `Chuyển ${formatNumber(partial)}` : "Chuyển pháp nhân"}
           </Button>
         </div>
       ) : (
@@ -232,8 +253,9 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
         />
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Cước vận tải vẫn theo khách trên đơn; phần này chỉ đổi công ty sở hữu hàng trong Kho GHA (tồn kho, bảng kê phí lưu kho theo pháp nhân). Phiếu lập tay và tồn đầu kỳ
-        đổi trực tiếp; phiếu tự động của chuyến được ghi pháp nhân vào chuyến nên lập lại phiếu vẫn giữ đúng.
+        Cước vận tải vẫn theo khách trên đơn; phần này chỉ đổi công ty sở hữu hàng trong Kho GHA (tồn kho, bảng kê phí lưu kho theo pháp nhân). Chọn đúng một dòng thì nhập
+        được Số lượng chuyển để tách một phần sang pháp nhân mới (phần còn lại giữ pháp nhân cũ). Phiếu lập tay và tồn đầu kỳ đổi / tách trực tiếp; phiếu tự động của chuyến
+        được ghi phần tách vào chuyến nên lập lại phiếu vẫn giữ đúng.
       </p>
     </>
   );
