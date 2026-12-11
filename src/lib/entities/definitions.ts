@@ -303,6 +303,10 @@ const STOCK_ENTRIES: EntityDef = {
     { key: "owner_customer_id", label: "Chủ hàng", type: "reference", ref: "customers", list: true, filter: true, help: "Để trống thì lấy theo chủ hàng của mã hàng." },
     { key: "ref_no", label: "Số chứng từ", type: "text", list: true, maxLength: 100, placeholder: "VD: số PXK, phiếu chuyển kho Ecount, shipment" },
     { key: "partner", label: "Người / đơn vị giao, nhận", type: "text", list: true, maxLength: 300 },
+    // 9061: tự điền từ chuyến (để biết phiếu của khách nào khi chuyển pháp nhân)
+    { key: "pickup_location_id", label: "Điểm nhận", type: "reference", ref: "locations", list: true, readOnly: true, hideInForm: true },
+    { key: "delivery_location_id", label: "Điểm giao", type: "reference", ref: "locations", list: true, readOnly: true, hideInForm: true },
+    { key: "order_customer_id", label: "Khách trên đơn (cước)", type: "reference", ref: "customers", list: true, filter: true, readOnly: true, hideInForm: true },
     {
       key: "source", label: "Nguồn", type: "select", list: true, filter: true, readOnly: true, hideInForm: true,
       options: [

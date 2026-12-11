@@ -207,12 +207,12 @@ async function storageBody(supabase: Supa, userId: string, sp: SP, tu: string, d
 
 /** Chuyển pháp nhân: phiếu kho trong kỳ kèm công ty sở hữu hàng và khách trên đơn */
 async function ownerBody(supabase: Supa, userId: string, tu: string, den: string, bins: BinOption[], canUpdate: boolean) {
-  type E = { id: string; entry_date: string; voucher_no: string; kind: string; bin_id: string | null; to_bin_id: string | null; product_id: string; quantity: number; unit: string | null; owner_customer_id: string | null; shipment_id: string | null; source: string; ref_no: string | null; partner: string | null; notes: string | null };
+  type E = { id: string; entry_date: string; voucher_no: string; kind: string; bin_id: string | null; to_bin_id: string | null; product_id: string; quantity: number; unit: string | null; owner_customer_id: string | null; shipment_id: string | null; source: string; ref_no: string | null; partner: string | null; notes: string | null; pickup_location_id: string | null; delivery_location_id: string | null; order_customer_id: string | null };
   const entries: E[] = [];
   for (let from = 0; from < 20000; from += 1000) {
     const { data, error } = await supabase
       .from("stock_entries")
-      .select("id, entry_date, kind, voucher_no, bin_id, to_bin_id, product_id, quantity, unit, owner_customer_id, shipment_id, source, ref_no, partner, notes")
+      .select("id, entry_date, kind, voucher_no, bin_id, to_bin_id, product_id, quantity, unit, owner_customer_id, shipment_id, source, ref_no, partner, notes, pickup_location_id, delivery_location_id, order_customer_id")
       .gte("entry_date", tu)
       .lte("entry_date", den)
       .order("entry_date", { ascending: false })
@@ -224,26 +224,22 @@ async function ownerBody(supabase: Supa, userId: string, tu: string, den: string
     if ((data ?? []).length < 1000) break;
   }
   const productIds = [...new Set(entries.map((e) => e.product_id))];
-  const shipmentIds = [...new Set(entries.map((e) => e.shipment_id).filter(Boolean))] as string[];
-  const [prodRes, shipRes, view] = await Promise.all([
+  const locIds = [...new Set(entries.flatMap((e) => [e.pickup_location_id, e.delivery_location_id]).filter(Boolean))] as string[];
+  const custIds = [...new Set(entries.flatMap((e) => [e.owner_customer_id, e.order_customer_id]).filter(Boolean))] as string[];
+  const [prodRes, locRes, custRes, view] = await Promise.all([
     productIds.length ? supabase.from("products").select("id, code, name").in("id", productIds) : Promise.resolve({ data: [], error: null }),
-    shipmentIds.length ? supabase.from("shipments").select("id, order_id").in("id", shipmentIds.slice(0, 1000)) : Promise.resolve({ data: [], error: null }),
+    locIds.length ? supabase.from("locations").select("id, name").in("id", locIds) : Promise.resolve({ data: [], error: null }),
+    custIds.length ? supabase.from("customers").select("id, code, name").in("id", custIds) : Promise.resolve({ data: [], error: null }),
     loadTableView(supabase, "stock_owner_transfer", userId),
   ]);
   if (prodRes.error) throw prodRes.error;
-  if (shipRes.error) throw shipRes.error;
-  const shipOrder = new Map(((shipRes.data ?? []) as { id: string; order_id: string }[]).map((x) => [x.id, x.order_id]));
-  const orderIds = [...new Set(shipOrder.values())];
-  const ordRes = orderIds.length ? await supabase.from("transport_orders").select("id, customer_id").in("id", orderIds) : { data: [], error: null };
-  if (ordRes.error) throw ordRes.error;
-  const orderCust = new Map(((ordRes.data ?? []) as { id: string; customer_id: string | null }[]).map((o) => [o.id, o.customer_id]));
-  const custIds = [...new Set([...entries.map((e) => e.owner_customer_id), ...orderCust.values()].filter(Boolean))] as string[];
-  const custRes = custIds.length ? await supabase.from("customers").select("id, code, name").in("id", custIds) : { data: [], error: null };
+  if (locRes.error) throw locRes.error;
   if (custRes.error) throw custRes.error;
+  const loc = new Map(((locRes.data ?? []) as { id: string; name: string }[]).map((x) => [x.id, x.name]));
   const cust = new Map(((custRes.data ?? []) as { id: string; code: string; name: string }[]).map((c) => [c.id, c]));
   const prod = new Map(((prodRes.data ?? []) as { id: string; code: string; name: string }[]).map((x) => [x.id, x]));
   const rows: OwnerEntry[] = entries.map((e) => {
-    const oc = e.shipment_id ? orderCust.get(shipOrder.get(e.shipment_id) ?? "") : null;
+    const oc = e.order_customer_id;
     const owner = e.owner_customer_id ? cust.get(e.owner_customer_id) : undefined;
     return {
       id: e.id,
@@ -260,6 +256,8 @@ async function ownerBody(supabase: Supa, userId: string, tu: string, den: string
       owner_code: owner?.code ?? "",
       owner_name: owner?.name ?? "",
       order_customer: oc ? (cust.get(oc)?.name ?? "") : "",
+      pickup_name: e.pickup_location_id ? (loc.get(e.pickup_location_id) ?? "") : "",
+      delivery_name: e.delivery_location_id ? (loc.get(e.delivery_location_id) ?? "") : "",
       source: e.source,
       ref_no: e.ref_no,
       partner: e.partner,

@@ -29,6 +29,8 @@ export type OwnerEntry = {
   owner_code: string;
   owner_name: string;
   order_customer: string;
+  pickup_name: string;
+  delivery_name: string;
   source: string;
   ref_no: string | null;
   partner: string | null;
@@ -107,6 +109,8 @@ export function OwnerTransfer(props: { tu: string; den: string; rows: OwnerEntry
       },
       { key: "order_customer", label: "Khách trên đơn (cước)", width: 180, value: (r) => r.order_customer },
       { key: "ref_no", label: "Chuyến", width: 110, value: (r) => r.ref_no },
+      { key: "pickup_name", label: "Điểm nhận", width: 200, value: (r) => r.pickup_name },
+      { key: "delivery_name", label: "Điểm giao", width: 220, value: (r) => r.delivery_name },
       { key: "partner", label: "Xe / cont", width: 150, value: (r) => r.partner, defaultHidden: true },
       { key: "source", label: "Cách lập", width: 100, value: (r) => (r.source === "auto" ? "Tự động" : "Lập tay") },
       { key: "notes", label: "Diễn giải", width: 200, value: (r) => r.notes, defaultHidden: true },
