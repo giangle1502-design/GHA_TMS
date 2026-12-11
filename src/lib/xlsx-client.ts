@@ -2,10 +2,11 @@
  * Tạo tệp Excel (.xlsx) ngay trên trình duyệt từ bảng đang xem (không giới hạn số dòng như khi gửi lên máy chủ).
  * Số: "," ngăn cách hàng nghìn, "." thập phân.
  */
+import type { Workbook } from "exceljs";
+
 export type XlsxColumn = { label: string; width: number; numeric?: boolean };
 
-export async function downloadXlsx(opts: {
-  filename: string;
+export type XlsxSheet = {
   sheet: string;
   title?: string;
   subtitle?: string;
@@ -13,10 +14,33 @@ export async function downloadXlsx(opts: {
   rows: (string | number | null | undefined)[][];
   /** Dòng tổng cuối bảng (tùy chọn) */
   footer?: (string | number | null | undefined)[];
-}) {
+  /** Dòng chữ thêm sau bảng (VD ghi chú, chỗ ký) */
+  notes?: string[];
+};
+
+export async function downloadXlsx(opts: { filename: string } & XlsxSheet) {
+  return downloadXlsxBook({ filename: opts.filename, sheets: [opts] });
+}
+
+/** Tệp Excel nhiều sheet (VD bảng kê + chi tiết nhập, xuất để đối chiếu) */
+export async function downloadXlsxBook({ filename, sheets }: { filename: string; sheets: XlsxSheet[] }) {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = "GHA-TMS";
+  for (const opts of sheets) addSheet(wb, opts);
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const name = filename.replace(/[^\p{L}\p{N}._ -]/gu, "-");
+  a.download = name.endsWith(".xlsx") ? name : `${name}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function addSheet(wb: Workbook, opts: XlsxSheet) {
   const ws = wb.addWorksheet(
     opts.sheet.replace(/[\\/?*[\]:]/g, " ").slice(0, 31),
   );
@@ -67,14 +91,5 @@ export async function downloadXlsx(opts: {
     from: { row: headerRow, column: 1 },
     to: { row: headerRow, column: opts.columns.length },
   };
-  const buf = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buf], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  const name = opts.filename.replace(/[^\p{L}\p{N}._ -]/gu, "-");
-  a.download = name.endsWith(".xlsx") ? name : `${name}.xlsx`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  for (const t of opts.notes ?? []) ws.addRow([t]);
 }
