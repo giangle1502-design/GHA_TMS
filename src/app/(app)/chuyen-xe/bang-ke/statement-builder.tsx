@@ -95,9 +95,14 @@ export function StatementBuilder({
     carrier ? defaultCarrierStatementConfig(catalog) : defaultStatementConfig(catalog, feeKeysWithData(catalog, data.rows));
 
   // Mẫu gắn với khách đang chọn; "Tất cả" (tài khoản khách nhiều công ty) thì lấy mẫu gắn với một trong các công ty đó
+  // Bảng kê 3PL: nhà xe chưa có mẫu riêng thì dùng mẫu chung (mẫu không gắn nhà xe nào, ưu tiên mẫu dùng chung),
+  // để cột đã chọn + lưu không bị mất khi mở lại trang hoặc đổi nhà xe
+  const generalTemplate = () =>
+    carrier ? (templates.find((t) => !t.config.customerId && t.shared) ?? templates.find((t) => !t.config.customerId)) : undefined;
   const templateFor = (kh: string) =>
     templates.find((t) => t.config.customerId && t.config.customerId === kh) ??
-    (kh === STATEMENT_ALL_CUSTOMERS ? templates.find((t) => t.config.customerId && customers.some((c) => c.id === t.config.customerId)) : undefined);
+    (kh === STATEMENT_ALL_CUSTOMERS ? templates.find((t) => t.config.customerId && customers.some((c) => c.id === t.config.customerId)) : undefined) ??
+    generalTemplate();
   const pickTemplate = (kh: string, wanted?: string) => templates.find((t) => t.id === wanted) ?? templateFor(kh) ?? null;
   const first = pickTemplate(partyId, initialTemplateId);
   const [templateId, setTemplateId] = useState<string>(first?.id ?? "");
@@ -379,7 +384,7 @@ export function StatementBuilder({
         )}
 
         {!readOnly && panel === "cot" ? (
-          <ColumnsPanel catalog={data.catalog} config={config} update={update} totalKey={carrier ? "c_total" : "amount_due"} feeKeys={carrier ? [] : feeKeysWithData(data.catalog, data.rows)} />
+          <ColumnsPanel catalog={data.catalog} config={config} update={update} totalKey={carrier ? "c_total" : "amount_due"} feeKeys={feeKeysWithData(data.catalog, data.rows)} />
         ) : null}
         {!readOnly && panel === "dau-trang" ? <HeaderPanel config={config} update={update} carrier={carrier} /> : null}
         {!readOnly && panel === "luu" ? (
