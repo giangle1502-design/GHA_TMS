@@ -12,6 +12,7 @@ import { StockReport, type StockRow, type BinOption } from "./stock-report";
 import { ShipmentSuggestions, type SuggestionRow } from "./shipment-suggestions";
 import { ContTrips, type ContTrip } from "./cont-trips";
 import { StorageStatement, type PartyInfo } from "./storage-statement";
+import { OwnerTransfer, type OwnerEntry } from "./owner-transfer";
 import type { StorageEntry, StorageProduct } from "@/lib/inventory/storage-fee";
 
 export const metadata: Metadata = { title: "Kho GHA nhập xuất tồn" };
@@ -25,6 +26,7 @@ const TABS = [
   { key: "cont", label: "Cont về / đi trong ngày" },
   { key: "bao-cao", label: "Báo cáo xuất nhập tồn" },
   { key: "luu-kho", label: "Bảng kê phí lưu kho" },
+  { key: "phap-nhan", label: "Chuyển pháp nhân" },
   { key: "chuyen", label: "Chuyến qua kho chờ lập phiếu" },
   { key: "stock_entries", label: "Phiếu nhập, xuất, tồn đầu kỳ" },
   { key: "warehouse_bins", label: "Vị trí kho" },
@@ -49,14 +51,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const canCreate = me.permissions.has("inventory.create");
 
   let body: React.ReactNode = null;
-  if (tab === "bao-cao" || tab === "chuyen" || tab === "cont" || tab === "luu-kho") {
+  if (tab === "bao-cao" || tab === "chuyen" || tab === "cont" || tab === "luu-kho" || tab === "phap-nhan") {
     const supabase = await createClient();
     const binsRes = await supabase.from("warehouse_bins").select("id, code, name, warehouse_id, location_id, warehouses(name)").eq("is_active", true).order("sort_order").limit(500);
     if (binsRes.error) throw binsRes.error;
     const bins: BinOption[] = ((binsRes.data ?? []) as unknown as { id: string; code: string; name: string; warehouse_id: string; location_id: string | null; warehouses: { name: string } | null }[]).map(
       (b) => ({ id: b.id, code: b.code, name: b.name, warehouse_id: b.warehouse_id, warehouse_name: b.warehouses?.name ?? "", has_location: Boolean(b.location_id) }),
     );
-    if (tab === "luu-kho") {
+    if (tab === "phap-nhan") {
+      body = await ownerBody(supabase, me.id, tu, den, bins, me.permissions.has("inventory.update"));
+    } else if (tab === "luu-kho") {
       body = await storageBody(supabase, me.id, sp, tu, den, bins);
     } else if (tab === "cont") {
       const cont = one(sp.cont).trim().slice(0, 30);
@@ -199,4 +203,68 @@ async function storageBody(supabase: Supa, userId: string, sp: SP, tu: string, d
       view={view}
     />
   );
+}
+
+/** Chuyển pháp nhân: phiếu kho trong kỳ kèm công ty sở hữu hàng và khách trên đơn */
+async function ownerBody(supabase: Supa, userId: string, tu: string, den: string, bins: BinOption[], canUpdate: boolean) {
+  type E = { id: string; entry_date: string; voucher_no: string; kind: string; bin_id: string | null; to_bin_id: string | null; product_id: string; quantity: number; unit: string | null; owner_customer_id: string | null; shipment_id: string | null; source: string; ref_no: string | null; partner: string | null; notes: string | null };
+  const entries: E[] = [];
+  for (let from = 0; from < 20000; from += 1000) {
+    const { data, error } = await supabase
+      .from("stock_entries")
+      .select("id, entry_date, kind, voucher_no, bin_id, to_bin_id, product_id, quantity, unit, owner_customer_id, shipment_id, source, ref_no, partner, notes")
+      .gte("entry_date", tu)
+      .lte("entry_date", den)
+      .order("entry_date", { ascending: false })
+      .order("voucher_no")
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw error;
+    entries.push(...((data ?? []) as E[]));
+    if ((data ?? []).length < 1000) break;
+  }
+  const productIds = [...new Set(entries.map((e) => e.product_id))];
+  const shipmentIds = [...new Set(entries.map((e) => e.shipment_id).filter(Boolean))] as string[];
+  const [prodRes, shipRes, view] = await Promise.all([
+    productIds.length ? supabase.from("products").select("id, code, name").in("id", productIds) : Promise.resolve({ data: [], error: null }),
+    shipmentIds.length ? supabase.from("shipments").select("id, order_id").in("id", shipmentIds.slice(0, 1000)) : Promise.resolve({ data: [], error: null }),
+    loadTableView(supabase, "stock_owner_transfer", userId),
+  ]);
+  if (prodRes.error) throw prodRes.error;
+  if (shipRes.error) throw shipRes.error;
+  const shipOrder = new Map(((shipRes.data ?? []) as { id: string; order_id: string }[]).map((x) => [x.id, x.order_id]));
+  const orderIds = [...new Set(shipOrder.values())];
+  const ordRes = orderIds.length ? await supabase.from("transport_orders").select("id, customer_id").in("id", orderIds) : { data: [], error: null };
+  if (ordRes.error) throw ordRes.error;
+  const orderCust = new Map(((ordRes.data ?? []) as { id: string; customer_id: string | null }[]).map((o) => [o.id, o.customer_id]));
+  const custIds = [...new Set([...entries.map((e) => e.owner_customer_id), ...orderCust.values()].filter(Boolean))] as string[];
+  const custRes = custIds.length ? await supabase.from("customers").select("id, code, name").in("id", custIds) : { data: [], error: null };
+  if (custRes.error) throw custRes.error;
+  const cust = new Map(((custRes.data ?? []) as { id: string; code: string; name: string }[]).map((c) => [c.id, c]));
+  const prod = new Map(((prodRes.data ?? []) as { id: string; code: string; name: string }[]).map((x) => [x.id, x]));
+  const rows: OwnerEntry[] = entries.map((e) => {
+    const oc = e.shipment_id ? orderCust.get(shipOrder.get(e.shipment_id) ?? "") : null;
+    const owner = e.owner_customer_id ? cust.get(e.owner_customer_id) : undefined;
+    return {
+      id: e.id,
+      entry_date: e.entry_date,
+      voucher_no: e.voucher_no,
+      kind: e.kind,
+      bin_id: e.bin_id,
+      to_bin_id: e.to_bin_id,
+      product_code: prod.get(e.product_id)?.code ?? "?",
+      product_name: prod.get(e.product_id)?.name ?? "",
+      quantity: Number(e.quantity),
+      unit: e.unit,
+      owner_customer_id: e.owner_customer_id,
+      owner_code: owner?.code ?? "",
+      owner_name: owner?.name ?? "",
+      order_customer: oc ? (cust.get(oc)?.name ?? "") : "",
+      source: e.source,
+      ref_no: e.ref_no,
+      partner: e.partner,
+      notes: e.notes,
+    };
+  });
+  return <OwnerTransfer tu={tu} den={den} rows={rows} bins={bins} canUpdate={canUpdate} view={view} />;
 }
