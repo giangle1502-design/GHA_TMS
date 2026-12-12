@@ -336,6 +336,7 @@ const TAX_INVOICE: EntityDef = {
   key: "tax_invoices",
   table: "tax_invoices",
   customModule: "tax_invoices",
+  rowActions: "tax_invoice",
   label: "Sổ hóa đơn",
   singular: "hóa đơn",
   perm: "overhead",
@@ -394,7 +395,7 @@ const TAX_INVOICE: EntityDef = {
     { key: "code", label: "Mã", type: "text", hideInForm: true },
 
     { key: "tax_deductible", label: "Được trừ khi tính thuế", type: "boolean", hideInForm: true },
-    { key: "paid_date", label: "Ngày thanh toán", type: "date", hideInForm: true },
+    { key: "paid_date", label: "Ngày thanh toán", type: "date", list: true, hideInForm: true },
   ],
 };
 
