@@ -1,7 +1,8 @@
 "use server";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
+import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { sanitizeSearch } from "@/lib/entities/server";
 
 const schema = z.object({
@@ -65,4 +66,58 @@ export async function matchInvoicePartner(input: z.input<typeof schema>): Promis
 async function isCarrier(supabase: Awaited<ReturnType<typeof createClient>>, supplierId: string): Promise<boolean> {
   const { data } = await supabase.from("shipments").select("id").eq("carrier_supplier_id", supplierId).limit(1);
   return Boolean(data?.length);
+}
+
+const paidSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, "Chưa chọn hóa đơn nào").max(500),
+  paid: z.boolean(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Ngày thanh toán không hợp lệ").optional(),
+});
+
+/** Đánh dấu hóa đơn (một hoặc nhiều) là Đã thanh toán kèm ngày, hoặc hủy về Chưa thanh toán */
+export async function setInvoicesPaid(input: z.input<typeof paidSchema>): Promise<ActionResult<{ count: number }>> {
+  return runAction(async () => {
+    await requirePermission("overhead.update");
+    const p = paidSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ.");
+    const d = p.data;
+    if (d.paid && !d.date) throw new ActionError("Chọn ngày thanh toán.");
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("tax_invoices")
+      .update(d.paid ? { payment_status: "paid", paid_date: d.date } : { payment_status: "unpaid", paid_date: null })
+      .in("id", d.ids)
+      .select("id");
+    if (error) throw error;
+    revalidatePath("/so-hoa-don");
+    return { count: (data ?? []).length };
+  });
+}
+
+export type UnpaidInvoice = {
+  id: string;
+  invoice_date: string;
+  invoice_symbol: string | null;
+  invoice_no: string | null;
+  partner_name: string | null;
+  description: string | null;
+  total_amount: number;
+};
+
+/** Hóa đơn mua vào chưa thanh toán (để tick nhiều hóa đơn cùng lúc) */
+export async function listUnpaidPurchaseInvoices(): Promise<ActionResult<UnpaidInvoice[]>> {
+  return runAction(async () => {
+    await requirePermission("overhead.view");
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("tax_invoices")
+      .select("id, invoice_date, invoice_symbol, invoice_no, partner_name, description, total_amount")
+      .eq("direction", "purchase")
+      .eq("payment_status", "unpaid")
+      .order("partner_name")
+      .order("invoice_date")
+      .limit(2000);
+    if (error) throw error;
+    return ((data ?? []) as UnpaidInvoice[]).map((r) => ({ ...r, total_amount: Number(r.total_amount ?? 0) }));
+  });
 }

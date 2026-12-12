@@ -11,13 +11,14 @@ import { Card, CardContent } from "@/components/ui/card";
 import { EntityListSection, resolveEntityTabs } from "@/components/entities/entity-list-section";
 import { formatVND, todayVN } from "@/lib/format";
 import { toneVar, type Tone } from "@/lib/tones";
+import { BulkInvoicePaidDialog } from "@/components/invoices/invoice-paid-actions";
 
 export const metadata: Metadata = { title: "Sổ hóa đơn" };
 
 type Row = { direction: string; amount: number; vat_amount: number; total_amount: number; tax_deductible: boolean; payment_status: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  await requirePagePermission("overhead.view");
+  const me = await requirePagePermission("overhead.view");
   const sp = await searchParams;
   const supabase = await createClient();
   const month = todayVN().slice(0, 7);
@@ -60,6 +61,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         description="Hóa đơn bán ra: hóa đơn GHA xuất cho khách hàng (doanh thu). Hóa đơn mua vào: hóa đơn nhà cung cấp xuất cho GHA (3PL, xăng dầu, điện, ăn uống, taxi, vé máy bay…). Bấm Thêm, chọn Mua vào / Bán ra ở ô đầu tiên (dán ảnh hóa đơn bằng Ctrl+V thì tự nhận ra và tự điền). Cân đối thuế tính từ hai sổ này, tách riêng với chi phí chuyến."
         actions={
           <>
+            {me.permissions.has("overhead.update") ? <BulkInvoicePaidDialog /> : null}
             <Button asChild variant="outline">
               <Link href="/bao-cao-thue">
                 <Scale /> Cân đối thuế
