@@ -24,7 +24,8 @@ import { AssignDialog } from "@/components/dispatch/assign-dialog";
 import { CrewChangeDialog } from "@/components/dispatch/crew-change-dialog";
 import { CORRECT_CREW_STATUSES, UNACCEPT_STATUSES, canReleaseShipment } from "@/lib/crew-change";
 import { ReleaseShipmentDialog } from "@/components/dispatch/release-dialog";
-import { CancelDialog, RestoreShipmentButton } from "@/components/dispatch/cancel-dialog";
+import { CancelDialog, PurgeShipmentButton, RestoreShipmentButton } from "@/components/dispatch/cancel-dialog";
+import { NoChargeButton } from "@/components/dispatch/no-charge-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "@/components/dispatch/trip-approval";
 import { shipmentCustomFields } from "@/lib/shipments-query";
 import { CustomFieldsCard } from "./custom-fields-card";
@@ -427,13 +428,31 @@ async function PageInner({ params, searchParams }: PageProps) {
                 </Link>
               </Button>
             ) : null}
+            {s.status !== "cancelled" && !x.receivable_id && (me.permissions.has("dispatch.update") || me.permissions.has("shipments.update") || me.permissions.has("receivables.create")) ? (
+              <NoChargeButton shipmentId={s.id} shipmentCode={s.shipment_code} on={Boolean(s.no_charge)} reason={s.no_charge_reason} grouped={Boolean(s.load_group_id)} />
+            ) : null}
             {canCancel ? <CancelDialog shipmentId={s.id} shipmentCode={s.shipment_code} /> : null}
+            {me.permissions.has("dispatch.delete") || me.permissions.has("shipments.delete") ? (
+              <PurgeShipmentButton ids={[s.id]} label={`chuyến ${s.shipment_code}`} afterHref="/chuyen-xe" />
+            ) : null}
             {s.status === "cancelled" && (me.permissions.has("dispatch.delete") || me.permissions.has("shipments.delete")) ? (
               <RestoreShipmentButton shipmentId={s.id} shipmentCode={s.shipment_code} />
             ) : null}
           </>
         }
       />
+
+      {s.no_charge ? (
+        <p className="mb-4 rounded-lg border border-amber-400/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+          <b>Không tính tiền khách</b>: cước và phí thu khách của chuyến bằng 0, chi phí 3PL, tài xế, kho và phí chi hộ giữ nguyên.
+          {s.no_charge_reason ? (
+            <>
+              {" "}
+              Lý do: <b>{s.no_charge_reason}</b>
+            </>
+          ) : null}
+        </p>
+      ) : null}
 
       {s.status === "cancelled" ? (
         <p className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">

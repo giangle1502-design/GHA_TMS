@@ -1600,6 +1600,85 @@ export async function deleteCancelledShipments(input: z.input<typeof deleteCance
   });
 }
 
+const purgeSchema = z.object({
+  ids: z.array(uuid).min(1, "Chưa chọn chuyến nào").max(500, "Mỗi lần xóa tối đa 500 chuyến"),
+  reason: z.string().trim().min(3, "Nhập lý do xóa (ít nhất 3 ký tự)").max(500, "Lý do tối đa 500 ký tự"),
+  confirm: z.string().max(20),
+});
+export type PurgePreviewRow = {
+  id: string;
+  code: string;
+  status: string;
+  reason: string | null;
+  fees: number;
+  carrier_costs: number;
+  payables: number;
+  expenses: number;
+  stock: number;
+};
+
+/** Xem trước khi xóa hẳn chuyến (tạo nhầm / trùng): chuyến nào xóa được, chuyến nào giữ lại và lý do (SQL 9062) */
+export async function purgeShipmentsPreview(ids: string[]): Promise<ActionResult<PurgePreviewRow[]>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.delete", "shipments.delete");
+    const p = z.array(uuid).min(1).max(500).safeParse(ids);
+    if (!p.success) throw new ActionError("Dữ liệu không hợp lệ");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("purge_shipments_preview", { p_ids: p.data });
+    if (error) {
+      if (/purge_shipments_preview/.test(error.message)) throw new ActionError("CSDL chưa nâng cấp: chạy file SQL 9062 trên Supabase rồi thử lại.");
+      throw error;
+    }
+    return (data ?? []) as PurgePreviewRow[];
+  });
+}
+
+/** Xóa hẳn chuyến tạo nhầm / trùng ở mọi trạng thái (kể cả đã hoàn thành), kèm phí, chi phí 3PL, công nợ chưa trả, phiếu kho tự động */
+export async function purgeShipments(input: z.input<typeof purgeSchema>): Promise<ActionResult<DeleteCancelledResult>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.delete", "shipments.delete");
+    const p = purgeSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    if (p.data.confirm.trim().toUpperCase() !== "XOA") throw new ActionError("Gõ XOA để xác nhận xóa vĩnh viễn.");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("purge_shipments", { p_ids: p.data.ids, p_reason: p.data.reason, p_confirm: p.data.confirm });
+    if (error) throw error;
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+    revalidatePath("/bao-cao", "layout");
+    revalidatePath("/thue-ngoai", "layout");
+    return data as DeleteCancelledResult;
+  });
+}
+
+const noChargeSchema = z.object({
+  shipmentId: uuid,
+  on: z.boolean(),
+  reason: z.string().trim().max(500, "Lý do tối đa 500 ký tự").optional(),
+});
+
+/** Tick / bỏ tick "Không tính tiền khách" (chuyến lỗi do GHA): cước + phí thu khách về 0, chi phí giữ nguyên (SQL 9062) */
+export async function setShipmentNoCharge(input: z.input<typeof noChargeSchema>): Promise<ActionResult> {
+  return runAction(
+    async () => {
+      await requirePermission("dispatch.update", "shipments.update", "receivables.create");
+      const p = noChargeSchema.safeParse(input);
+      if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+      if (p.data.on && (p.data.reason ?? "").length < 3) throw new ActionError("Nhập lý do không tính tiền khách (ít nhất 3 ký tự).");
+      const supabase = await createClient();
+      const { error } = await supabase.rpc("set_shipment_no_charge", { p_shipment_id: p.data.shipmentId, p_on: p.data.on, p_reason: p.data.reason ?? null });
+      if (error) {
+        if (/set_shipment_no_charge/.test(error.message)) throw new ActionError("CSDL chưa nâng cấp: chạy file SQL 9062 trên Supabase rồi thử lại.");
+        throw error;
+      }
+      revalidatePath("/dieu-phoi", "layout");
+      revalidatePath("/chuyen-xe", "layout");
+      revalidatePath("/bao-cao", "layout");
+    },
+    input.on ? "Đã đánh dấu Không tính tiền khách: cước và phí thu khách về 0, chi phí giữ nguyên." : "Đã bỏ Không tính tiền khách, cước cũ được trả lại.",
+  );
+}
+
 const crewSchema = z.object({
   shipmentId: uuid,
   vehicleId: uuid,

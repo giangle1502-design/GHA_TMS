@@ -579,7 +579,8 @@ function tripCells(r: ShipmentListRow, trip: Map<string, TripExtra>): StatementR
     goods_tons: t?.tons ?? null,
     goods_detail: t?.detail ?? null,
     // Ghi chú = ghi chú đơn hàng GHA nhập khi tạo đơn; ghi chú chuyến (khách trong file Excel / cho tài xế) để cột riêng
-    notes: t?.orderNote ?? null,
+    // Chuyến "Không tính tiền khách" (9062): ghi rõ trên bảng kê (không ghi lý do nội bộ)
+    notes: [r.no_charge ? "Không tính cước" : null, t?.orderNote ?? null].filter(Boolean).join("; ") || null,
     trip_notes: r.notes ?? null,
   };
 }

@@ -46,7 +46,7 @@ import { ContainerNoCell } from "./container-no-cell";
 import { Carrier3plCell, Driver3plCell } from "./carrier-cells";
 import { FeeFlagCell } from "./fee-flag-cell";
 import { VehiclePlateCell } from "./vehicle-plate-cell";
-import { CancelDialog, DeleteCancelledButton, RestoreShipmentButton } from "./cancel-dialog";
+import { CancelDialog, DeleteCancelledButton, PurgeShipmentButton, RestoreShipmentButton } from "./cancel-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
 import { DriverInfoButton } from "./driver-info-button";
 import { GroupCodes, LoadGroupButton, PerTrip } from "./load-group-button";
@@ -291,7 +291,7 @@ const BASE_COLS: Col[] = [
     align: "right",
     hint: "Đơn giá cước vận chuyển chưa hỗ trợ dầu · % hỗ trợ dầu. Bấm vào số để gõ trực tiếp (Enter để lưu), hoặc bấm nút bảng giá cạnh số để xem bảng giá xe cont, xe tải, theo tuyến và lấy giá cho chuyến.",
     sort: (r) => Number(r.unit_price) || null,
-    text: (r) => (Number(r.unit_price) ? Number(r.unit_price) : "Chưa có giá"),
+    text: (r) => (Number(r.unit_price) ? Number(r.unit_price) : r.no_charge ? "Không tính cước" : "Chưa có giá"),
     render: () => null,
   },
   {
@@ -964,6 +964,9 @@ function Actions({
       {canCancel && CANCELLABLE_STATUSES.includes(r.status) ? <CancelDialog compact shipmentId={r.id} shipmentCode={r.shipment_code} /> : null}
       {canCancel && r.status === "cancelled" ? <RestoreShipmentButton compact shipmentId={r.id} shipmentCode={r.shipment_code} /> : null}
       {canDelete && r.status === "cancelled" ? <DeleteCancelledButton compact ids={[r.id]} label={`chuyến ${r.shipment_code}`} /> : null}
+      {canCancel && (r.status === "driver_completed" || r.status === "closed") ? (
+        <PurgeShipmentButton compact ids={(r as GroupedShipmentRow).group_rows?.map((g) => g.id) ?? [r.id]} label={`chuyến ${r.shipment_code}`} />
+      ) : null}
     </div>
   );
 }

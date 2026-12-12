@@ -89,6 +89,9 @@ export type ShipmentListRow = {
   carrier_name?: string | null;
   /** Các chuyến (của nhiều đơn) đi chung một xe, cùng lượt: cùng giá trị = gộp 1 dòng (SQL 9032, 9035) */
   load_group_id?: string | null;
+  /** Không tính tiền khách (chuyến lỗi do GHA, SQL 9062): cước + phí thu khách = 0, chi phí giữ nguyên */
+  no_charge?: boolean | null;
+  no_charge_reason?: string | null;
   /** Lời/lỗ (view shipment_profit, ghép ở trang khi người xem có quyền chi phí/báo cáo) */
   trip_cost?: number | null;
   vehicle_cost?: number | null;
