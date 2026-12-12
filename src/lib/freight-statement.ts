@@ -14,6 +14,8 @@ export type StatementColumn = {
   group: string;
   /** Độ rộng mặc định (ký tự Excel) */
   width: number;
+  /** Cột từng loại phí thuộc nhóm "Phí vận chuyển" (phụ thu vé, hạ rỗng xa + BOT, neo): đã cộng vào Cước vận chuyển */
+  inFreight?: boolean;
 };
 
 export type StatementRow = { id: string; cells: Record<string, string | number | null> };
@@ -68,7 +70,9 @@ export const BASE_STATEMENT_COLUMNS: StatementColumn[] = [
   { key: "fuel_support_rate", label: "% dầu", kind: "percent", group: "Cước", width: 8 },
   { key: "fuel_support_amount", label: "Hỗ trợ dầu", kind: "money", group: "Cước", width: 13 },
   { key: "surcharge_amount", label: "Phụ phí bảng giá", kind: "money", group: "Cước", width: 13 },
-  { key: "freight_total", label: "Cước vận chuyển (gồm dầu)", kind: "money", group: "Cước", width: 14 },
+  { key: "freight_fuel", label: "Cước gồm dầu (chưa phụ thu)", kind: "money", group: "Cước", width: 14 },
+  { key: "freight_total", label: "Cước vận chuyển", kind: "money", group: "Cước", width: 14 },
+  { key: "freight_reason", label: "Lý do", kind: "text", group: "Cước", width: 30 },
   { key: "transport_fee", label: "Phí vận chuyển", kind: "money", group: "Tổng theo nhóm phí", width: 14 },
   { key: "pass_through_fee", label: "Phí chi hộ", kind: "money", group: "Tổng theo nhóm phí", width: 13 },
   { key: "declaration_fee", label: "Phí tờ khai", kind: "money", group: "Tổng theo nhóm phí", width: 13 },
@@ -94,6 +98,7 @@ export const DEFAULT_STATEMENT_COLUMNS = [
   "unit_price",
   "fuel_support_rate",
   "transport_fee",
+  "freight_reason",
   "pass_through_fee",
   "declaration_fee",
   "loading_fee",
@@ -171,13 +176,15 @@ export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: str
     const groupTotals = ["transport_fee", "pass_through_fee", "declaration_fee", "loading_fee"];
     const at = cols.indexOf("transport_fee");
     cols = cols.filter((k) => !groupTotals.includes(k));
-    cols.splice(at, 0, "freight_total", ...catalog.filter((c) => feeKeys.includes(c.key)).map((c) => c.key));
+    cols = cols.filter((k) => k !== "freight_reason");
+    // Phụ thu nhóm Phí vận chuyển đã cộng vào Cước vận chuyển và ghi ở cột Lý do: không hiện cột riêng (tránh cộng trùng)
+    cols.splice(at, 0, "freight_total", "freight_reason", ...catalog.filter((c) => feeKeys.includes(c.key) && !c.inFreight).map((c) => c.key));
   }
   cols.splice(2, 0, contColumn(catalog));
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
 
-export const STATEMENT_CONFIG_VERSION = 4;
+export const STATEMENT_CONFIG_VERSION = 5;
 
 /**
  * Nâng mẫu cũ một lần:
@@ -212,7 +219,19 @@ function upgradeConfig(c: StatementConfig, catalog: StatementColumn[]): Statemen
     const g = cols.indexOf("goods_tons");
     if (g >= 0) cols.splice(g + 1, 0, "goods_detail");
   }
-  return { ...c, columns: cols.slice(0, 60), v: STATEMENT_CONFIG_VERSION };
+  let payColumns = c.payColumns;
+  if (c.v < 5) {
+    // v5 (LE 12/12): Cước vận chuyển = đơn giá × (1 + % dầu) + phụ thu vé + hạ rỗng xa + BOT + neo.
+    // Bỏ các cột phụ thu riêng (đã nằm trong Cước vận chuyển, tránh cộng trùng), thêm cột Lý do ngay sau cột cước.
+    const freightFees = new Set(catalog.filter((x) => x.inFreight).map((x) => x.key));
+    if (cols.includes("freight_total")) {
+      cols = cols.filter((k) => !freightFees.has(k));
+      payColumns = payColumns.filter((k) => !freightFees.has(k));
+    }
+    const anchor = ["freight_total", "transport_fee"].find((k) => cols.includes(k));
+    if (anchor && !cols.includes("freight_reason")) cols.splice(cols.indexOf(anchor) + 1, 0, "freight_reason");
+  }
+  return { ...c, columns: cols.slice(0, 60), payColumns, v: STATEMENT_CONFIG_VERSION };
 }
 
 /** Đọc mẫu đã lưu (bỏ qua giá trị hỏng, giữ phần dùng được) */
@@ -278,10 +297,7 @@ export const CARRIER_MONEY_COLUMNS: StatementColumn[] = [
   { key: "c_note", label: "Ghi chú chi phí 3PL", kind: "text", group: "Chi phí trả 3PL", width: 24 },
 ];
 
-export const CARRIER_BASE_COLUMNS: StatementColumn[] = [
-  ...CARRIER_COMMON_KEYS.map((k) => BASE_STATEMENT_COLUMNS.find((c) => c.key === k)!).filter(Boolean),
-  ...CARRIER_MONEY_COLUMNS,
-];
+export const CARRIER_BASE_COLUMNS: StatementColumn[] = [...CARRIER_COMMON_KEYS.map((k) => BASE_STATEMENT_COLUMNS.find((c) => c.key === k)!).filter(Boolean), ...CARRIER_MONEY_COLUMNS];
 
 export const DEFAULT_CARRIER_COLUMNS = [
   "stt",
@@ -328,10 +344,7 @@ export type ResolvedColumn = StatementColumn & { title: string; w: number; h: St
 export const defaultHAlign = (kind: StatementColumnKind): StatementHAlign => (kind === "index" ? "center" : kind === "text" ? "left" : "right");
 
 /** Các cột đang hiện theo đúng thứ tự trong mẫu, với tên và độ rộng người dùng đặt */
-export function resolveColumns(
-  catalog: StatementColumn[],
-  config: Pick<StatementConfig, "columns" | "labels" | "widths"> & Partial<Pick<StatementConfig, "align" | "valign">>,
-): ResolvedColumn[] {
+export function resolveColumns(catalog: StatementColumn[], config: Pick<StatementConfig, "columns" | "labels" | "widths"> & Partial<Pick<StatementConfig, "align" | "valign">>): ResolvedColumn[] {
   const byKey = new Map(catalog.map((c) => [c.key, c]));
   const seen = new Set<string>();
   const out: ResolvedColumn[] = [];
@@ -476,5 +489,31 @@ export function vndInWords(amount: number): string {
 
 /** Các cột "từng loại phí" (fee_<id>) có số tiền khác 0 ở ít nhất một chuyến */
 export function feeKeysWithData(catalog: StatementColumn[], rows: { cells: Record<string, unknown> }[]): string[] {
-  return catalog.filter((c) => c.key.startsWith("fee_") && rows.some((r) => Number(r.cells[c.key] ?? 0) !== 0)).map((c) => c.key);
+  return catalog.filter((c) => c.key.startsWith("fee_") && !c.inFreight && rows.some((r) => Number(r.cells[c.key] ?? 0) !== 0)).map((c) => c.key);
+}
+
+/**
+ * Cột "Lý do" của Cước vận chuyển: ghi rõ từng khoản phụ thu đã cộng vào cước, ví dụ
+ * "Phụ thu SP-ITC 260,000 VNĐ + Phụ thu hạ rỗng xa + BOT 400,000 VNĐ".
+ * Phụ thu vé lấy tên cảng ở điểm nhận ("CẢNG SP-ITC" → "Phụ thu SP-ITC").
+ */
+export function freightReason(cells: StatementRow["cells"], catalog: StatementColumn[]): string | null {
+  const money = (n: number) => `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(n)} VNĐ`;
+  const parts: string[] = [];
+  const sur = Number(cells.surcharge_amount ?? 0);
+  if (sur) parts.push(`Phụ phí ${money(sur)}`);
+  const port = String(cells.pickup_name ?? "")
+    .split(",")[0]
+    .trim()
+    .replace(/^c[ảa]ng\s+/i, "")
+    .trim();
+  for (const c of catalog) {
+    if (!c.inFreight) continue;
+    const v = Number(cells[c.key] ?? 0);
+    if (!v) continue;
+    const isTicket = /^phụ thu vé/i.test(c.label);
+    const name = isTicket && port && /c[ảa]ng/i.test(String(cells.pickup_name ?? "")) ? `Phụ thu ${port}` : c.label.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    parts.push(`${name} ${money(v)}`);
+  }
+  return parts.join(" + ") || null;
 }
