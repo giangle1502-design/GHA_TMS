@@ -36,7 +36,7 @@ const money = (v: number) => formatNumber(Math.round(v));
 const dm = (ymd: string) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
 
 const DEFAULTS = {
-  khach: { price: 32000, mode: "ton_day" as PriceMode, rule: "Tồn ngày D = Tồn đầu + Nhập − Xuất đến hết ngày D−1 (hàng nhập ngày D tính phí từ ngày D+1; hàng xuất ngày D vẫn tính phí ngày D)." },
+  khach: { price: 3200, mode: "ton_day" as PriceMode, rule: "Tồn ngày D = Tồn đầu + Nhập − Xuất đến hết ngày D−1 (hàng nhập ngày D tính phí từ ngày D+1; hàng xuất ngày D vẫn tính phí ngày D)." },
   "3pl": { price: 2500, mode: "ton_day" as PriceMode, rule: "Tồn ngày D = Tồn đầu + Nhập − Xuất trong ngày D (tính cả hàng nhập, xuất trong ngày D)." },
 };
 
