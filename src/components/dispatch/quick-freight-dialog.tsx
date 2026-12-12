@@ -17,6 +17,7 @@ import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { PRICING_UNITS } from "@/lib/status";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
+import { NoChargeButton } from "@/components/dispatch/no-charge-dialog";
 import { ShipmentInputCell } from "@/components/shipments/quick-cells";
 
 type Price = { unitPrice: string; fuelRate: string; surcharge: string };
@@ -374,6 +375,37 @@ export function QuickFreightDialog({
                   : "Chuyến chưa có mã hàng"}
               </span>
             </div>
+            {data.noCharge || (data.canEditFees && data.status !== "cancelled") ? (
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm",
+                  data.noCharge ? "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100" : "border-dashed text-muted-foreground",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  {data.noCharge ? (
+                    <>
+                      <b>Không tính tiền khách</b>
+                      {data.noChargeReason ? `: ${data.noChargeReason}` : ""}. Cước và phí thu khách = 0, chi phí 3PL và chi hộ vẫn nhập bình thường.
+                    </>
+                  ) : (
+                    "Chuyến lỗi do GHA, không thu tiền khách nhưng vẫn trả 3PL?"
+                  )}
+                </span>
+                <NoChargeButton
+                  compact
+                  shipmentId={data.id}
+                  shipmentCode={data.code}
+                  on={data.noCharge}
+                  reason={data.noChargeReason}
+                  onDone={() => {
+                    setLoading(true);
+                    void loadQuickFreight(shipmentId, { carrier: initialTab === "carrier" }).then(apply);
+                    router.refresh();
+                  }}
+                />
+              </div>
+            ) : null}
             {!data.canEditFees ? (
               <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
                 {data.status === "cancelled" ? "Chuyến đã hủy." : data.billed ? "Chuyến đã lập công nợ phải thu nên không sửa được giá và phí thu khách." : "Bạn chỉ được xem giá và phí thu khách."}
