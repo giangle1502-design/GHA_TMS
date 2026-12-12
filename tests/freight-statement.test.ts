@@ -124,10 +124,10 @@ describe("bảng kê: tuyến có điểm hạ rỗng và thông tin xuất hóa
   });
   it("mẫu cũ tự thêm 2 cột mới sau Tuyến đường, mẫu mới giữ nguyên", () => {
     const old = parseStatementConfig({ columns: ["stt", "route_label", "plate_number"] }, BASE_STATEMENT_COLUMNS);
-    expect(old.columns).toEqual(["stt", "container_no", "route_label", "empty_return_name", "invoice_info", "plate_number", "trip_count", "goods_tons"]);
+    expect(old.columns).toEqual(["stt", "container_no", "route_label", "empty_return_name", "invoice_info", "plate_number", "trip_count", "goods_tons", "goods_detail"]);
     // Bản 3: SL tính cước đổi thành SL chuyến + Số lượng vận chuyển, thêm Số cont sau Ngày
     const v2 = parseStatementConfig({ columns: ["stt", "pickup_at", "route_label", "quantity", "amount_due"], v: 2 }, BASE_STATEMENT_COLUMNS);
-    expect(v2.columns).toEqual(["stt", "pickup_at", "container_no", "route_label", "trip_count", "goods_tons", "amount_due"]);
+    expect(v2.columns).toEqual(["stt", "pickup_at", "container_no", "route_label", "trip_count", "goods_tons", "goods_detail", "amount_due"]);
     const kept = parseStatementConfig({ columns: ["stt", "route_label"], v: 3 }, BASE_STATEMENT_COLUMNS);
     expect(kept.columns).toEqual(["stt", "route_label"]);
     expect(defaultStatementConfig(BASE_STATEMENT_COLUMNS).columns).toContain("invoice_info");
@@ -169,8 +169,8 @@ describe("bảng kê: căn lề, ghi chú nội bộ, xe ghép", () => {
     const { mergeStatementGroups } = await import("@/lib/load-group");
     const m = await import("@/lib/freight-statement");
     const rows = [
-      { id: "a", cells: { stt: 1, trip_count: 1, goods_tons: 5, goods_detail: "37MK10: 5 tấn" } },
-      { id: "b", cells: { stt: 2, trip_count: 1, goods_tons: 5, goods_detail: "190K2M: 5 tấn" } },
+      { id: "a", cells: { stt: 1, trip_count: 1, goods_tons: 5500, goods_detail: "Số lượng tổng: 5,500 KG\n37MK10: 5,500 KG" } },
+      { id: "b", cells: { stt: 2, trip_count: 1, goods_tons: 10000, goods_detail: "Số lượng tổng: 10,000 KG\nHHM5502: 10,000 KG" } },
     ];
     const src = [
       { id: "a", load_group_id: "g", pricing_unit: "trip" },
@@ -179,7 +179,7 @@ describe("bảng kê: căn lề, ghi chú nội bộ, xe ghép", () => {
     const out = mergeStatementGroups(rows, src, m.BASE_STATEMENT_COLUMNS);
     expect(out).toHaveLength(1);
     expect(out[0].cells.trip_count).toBe(1);
-    expect(out[0].cells.goods_tons).toBe(10);
-    expect(out[0].cells.goods_detail).toBe("37MK10: 5 tấn; 190K2M: 5 tấn");
+    expect(out[0].cells.goods_tons).toBe(15500);
+    expect(out[0].cells.goods_detail).toBe("Số lượng tổng: 15,500 KG\n37MK10: 5,500 KG\nHHM5502: 10,000 KG");
   });
 });

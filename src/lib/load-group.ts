@@ -208,7 +208,13 @@ export function mergeStatementGroups(
         cells[k] = nums.length ? nums.reduce((a, v) => a + v, 0) : null;
       else if (kind === "percent" || kind === "price") cells[k] = distinct.length === 1 ? vals.find((v) => v !== null) ?? null : null;
       else if (kind === "index") cells[k] = vals[0];
-      else cells[k] = distinct.length ? distinct.join(k === "shipment_code" || k === "order_code" ? " + " : k === "notes" || k === "trip_notes" || k === "invoice_info" || k === "goods_detail" ? "; " : ", ") : null;
+      else cells[k] = distinct.length ? distinct.join(k === "shipment_code" || k === "order_code" ? " + " : k === "goods_detail" ? "\n" : k === "notes" || k === "trip_notes" || k === "invoice_info" ? "; " : ", ") : null;
+    }
+    // Xe ghép: cột Mã hàng chỉ giữ một dòng "Số lượng tổng" (cộng cả nhóm), rồi từng mã hàng của các đơn
+    if (typeof cells.goods_detail === "string") {
+      const lines = cells.goods_detail.split("\n").filter((l) => l && !l.startsWith("Số lượng tổng:"));
+      const kg = typeof cells.goods_tons === "number" ? cells.goods_tons : null;
+      cells.goods_detail = [kg !== null ? `Số lượng tổng: ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 }).format(kg)} KG` : null, ...lines].filter(Boolean).join("\n") || null;
     }
     out.push({ id: list[0].id, cells });
   }

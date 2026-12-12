@@ -516,7 +516,7 @@ export function StatementBuilder({
                       {cols.map((c) => (
                         <td
                           key={c.key}
-                          className={cn("border border-black px-1 py-1", c.kind !== "text" && "whitespace-nowrap")}
+                          className={cn("border border-black px-1 py-1", c.kind !== "text" ? "whitespace-nowrap" : "whitespace-pre-line")}
                           style={{ textAlign: c.h, verticalAlign: c.v }}
                         >
                           {c.key === "stt" ? (sttOf.get(r.id) ?? "") : formatStatementCell(c.kind, r.cells[c.key])}

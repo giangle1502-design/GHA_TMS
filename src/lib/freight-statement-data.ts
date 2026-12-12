@@ -551,17 +551,19 @@ async function loadTripExtras(supabase: SupabaseClient, rows: ShipmentListRow[],
     const its = items.get(r.id) ?? [];
     const kgs = its.map(itemKg);
     const known = kgs.filter((k): k is number => k !== null);
-    const detail = its
+    // LE 12/12: hiển thị theo KG — dòng "Số lượng tổng" rồi từng mã hàng, mỗi mục một dòng
+    const lines = its
       .map((it, k) => {
         const name = it.item_code?.trim() || it.item_name?.trim() || "";
         const kg = kgs[k];
-        const qty = kg !== null ? `${fmtQty(Math.round(kg) / 1000)} tấn` : it.quantity !== null ? `${fmtQty(Number(it.quantity))}${it.unit ? ` ${it.unit}` : ""}` : "";
+        const qty = kg !== null ? `${fmtQty(Math.round(kg))} KG` : it.quantity !== null ? `${fmtQty(Number(it.quantity))}${it.unit ? ` ${it.unit}` : ""}` : "";
         return [name, qty].filter(Boolean).join(": ");
       })
-      .filter(Boolean)
-      .join(", ");
+      .filter(Boolean);
+    const totalKg = known.length ? Math.round(known.reduce((a, k) => a + k, 0)) : null;
+    const detail = lines.length ? [totalKg !== null ? `Số lượng tổng: ${fmtQty(totalKg)} KG` : null, ...lines].filter(Boolean).join("\n") : "";
     out.set(r.id, {
-      tons: known.length ? Math.round(known.reduce((a, k) => a + k, 0)) / 1000 : null,
+      tons: totalKg,
       detail: detail || null,
       orderNote: r.order_id ? (notes.get(r.order_id) ?? null) : null,
       cont: conts.get(r.id) ?? null,

@@ -59,8 +59,8 @@ export const BASE_STATEMENT_COLUMNS: StatementColumn[] = [
   { key: "plate_number", label: "Số xe", kind: "text", group: "Xe", width: 12 },
   { key: "driver_name", label: "Tài xế", kind: "text", group: "Xe", width: 18 },
   { key: "trip_count", label: "SL chuyến", kind: "number", group: "Chung", width: 8 },
-  { key: "goods_tons", label: "Số lượng vận chuyển (tấn)", kind: "number", group: "Hàng hóa", width: 11 },
-  { key: "goods_detail", label: "Chi tiết mã hàng", kind: "text", group: "Hàng hóa", width: 30 },
+  { key: "goods_tons", label: "Số lượng vận chuyển (KG)", kind: "number", group: "Hàng hóa", width: 12 },
+  { key: "goods_detail", label: "Mã hàng", kind: "text", group: "Hàng hóa", width: 26 },
   { key: "quantity", label: "SL tính cước", kind: "number", group: "Cước", width: 7 },
   { key: "pricing_unit", label: "ĐVT", kind: "text", group: "Cước", width: 8 },
   { key: "unit_price", label: "Đơn giá", kind: "price", group: "Cước", width: 13 },
@@ -90,6 +90,7 @@ export const DEFAULT_STATEMENT_COLUMNS = [
   "plate_number",
   "trip_count",
   "goods_tons",
+  "goods_detail",
   "unit_price",
   "fuel_support_rate",
   "transport_fee",
@@ -176,7 +177,7 @@ export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: str
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
 
-export const STATEMENT_CONFIG_VERSION = 3;
+export const STATEMENT_CONFIG_VERSION = 4;
 
 /**
  * Nâng mẫu cũ một lần:
@@ -205,6 +206,11 @@ function upgradeConfig(c: StatementConfig, catalog: StatementColumn[]): Statemen
       cols.splice(d >= 0 ? d + 1 : Math.min(1, cols.length), 0, contColumn(catalog));
     }
     cols = [...new Set(cols)];
+  }
+  if (c.v < 4 && !cols.includes("goods_detail")) {
+    // v4 (LE 12/12): cột Mã hàng (Số lượng tổng + từng mã, theo KG) ngay sau Số lượng vận chuyển
+    const g = cols.indexOf("goods_tons");
+    if (g >= 0) cols.splice(g + 1, 0, "goods_detail");
   }
   return { ...c, columns: cols.slice(0, 60), v: STATEMENT_CONFIG_VERSION };
 }
@@ -285,6 +291,7 @@ export const DEFAULT_CARRIER_COLUMNS = [
   "plate_number",
   "trip_count",
   "goods_tons",
+  "goods_detail",
   "c_quantity",
   "c_unit_price",
   "c_fuel_pct",
