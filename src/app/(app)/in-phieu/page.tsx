@@ -10,8 +10,10 @@ import { PaymentFormEditor, type SavedForm } from "./payment-form-editor";
 
 export const metadata: Metadata = { title: "Đề nghị thanh toán, tạm ứng" };
 
-const COLS =
-  "id, code, form_type, form_date, recipient, requester_name, department, content, amount, advance_amount, due_date, payment_method, bank_account_no, bank_name, account_holder, attachment_count, items, overhead_ids, invoice_ids, notes, created_at, payment_status, paid_date, paid_note";
+const COLS_BASE =
+  "id, code, form_type, form_date, recipient, requester_name, department, content, amount, advance_amount, due_date, payment_method, bank_account_no, bank_name, account_holder, attachment_count, items, overhead_ids, invoice_ids, notes, created_at";
+// Cột trạng thái thanh toán (SQL 9063). Chưa chạy SQL thì trang vẫn mở được, chỉ chưa có trạng thái.
+const COLS = `${COLS_BASE}, payment_status, paid_date, paid_note`;
 
 type Raw = Record<string, unknown>;
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
@@ -48,16 +50,19 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const sp = await searchParams;
   const supabase = await createClient();
   const id = typeof sp.id === "string" && isUuid(sp.id) ? sp.id : null;
-  const [list, one, view] = await Promise.all([
-    supabase.from("payment_request_forms").select(COLS).order("form_date", { ascending: false }).order("created_at", { ascending: false }).limit(300),
-    id ? supabase.from("payment_request_forms").select(COLS).eq("id", id).maybeSingle() : Promise.resolve({ data: null, error: null }),
-    loadTableView(supabase, "payment_request_forms", me.id),
-  ]);
+  const load = (cols: string) =>
+    Promise.all([
+      supabase.from("payment_request_forms").select(cols).order("form_date", { ascending: false }).order("created_at", { ascending: false }).limit(300),
+      id ? supabase.from("payment_request_forms").select(cols).eq("id", id).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    ]);
+  const [first, view] = await Promise.all([load(COLS), loadTableView(supabase, "payment_request_forms", me.id)]);
+  const missingCols = first[0].error?.code === "42703" || first[0].error?.code === "PGRST204";
+  const [list, one] = missingCols ? await load(COLS_BASE) : first;
   if (list.error) throw list.error;
   if (one.error) throw one.error;
   const type = sp.loai === "advance" ? "advance" : "payment";
-  const initial = one.data ? toForm(one.data as Raw) : { ...blankForm(type, todayVN()), requester_name: me.fullName ?? "" };
-  const saved: SavedForm[] = ((list.data ?? []) as Raw[]).map((r) => ({
+  const initial = one.data ? toForm(one.data as unknown as Raw) : { ...blankForm(type, todayVN()), requester_name: me.fullName ?? "" };
+  const saved: SavedForm[] = ((list.data ?? []) as unknown as Raw[]).map((r) => ({
     id: s(r.id),
     code: s(r.code),
     form_type: r.form_type === "advance" ? "advance" : "payment",
@@ -70,7 +75,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     paid_date: s(r.paid_date),
     paid_note: s(r.paid_note),
   }));
-  const oneRaw = one.data as Raw | null;
+  const oneRaw = one.data as unknown as Raw | null;
   const paid = oneRaw
     ? { status: oneRaw.payment_status === "paid" ? ("paid" as const) : ("unpaid" as const), date: s(oneRaw.paid_date), note: s(oneRaw.paid_note) }
     : null;
