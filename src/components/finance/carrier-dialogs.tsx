@@ -110,6 +110,10 @@ export function CarrierCostsDialog(props: {
   onClose?: () => void;
   /** Mở để nhập bốc xếp (trang Bốc xếp 3PL): chuyến chưa có khoản bốc xếp thì thêm sẵn một dòng bốc xếp (SL tấn × đơn giá mặc định) */
   startLoading?: boolean;
+  /** Chạy trước khi ghi chi phí 3PL (khung Nhập cước: lưu cước/phí thu khách đang gõ dở trước); trả false thì dừng */
+  beforeSave?: () => Promise<boolean>;
+  /** Lưu xong (khung Nhập cước tải lại chuyến để số liệu, phiên bản chuyến không cũ) */
+  onSaved?: () => void;
 }) {
   const loadingTypes = props.loadingFeeTypes ?? [];
   const defaultLoadingType = loadingTypes.find((t) => /3-?pl/i.test(t.name)) ?? loadingTypes[0];
@@ -228,6 +232,7 @@ export function CarrierCostsDialog(props: {
       if (noType) return void toast.error("Chọn loại phí bốc xếp cho khoản bốc xếp (danh mục Loại phí, nhóm Bốc xếp).");
       const noVendor = lines.find((l) => l.kind === "loading" && lineAmount(l) > 0 && !l.supplier_id && !supplier);
       if (noVendor) return void toast.error("Chọn đơn vị bốc xếp cho khoản bốc xếp (chuyến không có nhà xe 3PL để tính thay).");
+      if (props.beforeSave && !(await props.beforeSave())) return;
       const r = await saveCarrierCosts({
         shipmentId: props.shipmentId,
         supplierId: supplier || null,
@@ -251,6 +256,7 @@ export function CarrierCostsDialog(props: {
       if (!r.ok) return void toast.error(r.error);
       toast.success(r.data?.payable_code ? `${r.message} Công nợ phải trả ${r.data.payable_code}.` : r.message);
       setOpenAndNotify(false);
+      props.onSaved?.();
       router.refresh();
     });
 
