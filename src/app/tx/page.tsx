@@ -191,7 +191,13 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
           <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
           <div>
             <b>Chuyến có phí chi hộ, chưa nhập:</b> <span className="font-mono font-semibold">{ptMissing.map((t) => t.shipment_code).join(", ")}</span>
-            <div>Mở đúng thẻ chuyến có mã trên rồi bấm {settings.expense_sheet_photo ? "\"Gửi thêm phiếu chi phí\"" : "\"Bổ sung chi phí\""}.</div>
+            <div>
+              Vào tab{" "}
+              <Link href="/tx/chi-ho" className="font-semibold text-primary underline">
+                Cont chờ chi hộ
+              </Link>{" "}
+              (dưới cùng), gõ số cont rồi bấm vào chuyến để nhập phí.
+            </div>
           </div>
         </div>
       ) : null}
