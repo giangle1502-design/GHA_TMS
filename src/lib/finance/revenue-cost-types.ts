@@ -65,6 +65,8 @@ export type RcRow = {
   emptyReturn: string;
   driver: string;
   carrier: string;
+  /** Nhà xe 3PL của chuyến (carrier_supplier_id; trống nếu chưa chọn) */
+  carrierId: string | null;
   is3pl: boolean;
   billed: boolean;
   /** Chuyến đã hủy */

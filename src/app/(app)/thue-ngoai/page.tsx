@@ -12,6 +12,16 @@ import { EntityListSection, resolveEntityTabs } from "@/components/entities/enti
 import { BulkCarrierPayDialog } from "@/components/finance/carrier-dialogs";
 import { formatNumber, formatVND, todayVN } from "@/lib/format";
 import { toneVar, type Tone } from "@/lib/tones";
+import { formatDate } from "@/lib/format";
+import { loadTableView } from "@/lib/entities/server";
+import type { ShipmentListRow } from "@/lib/shipments";
+import { applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentIdsByContainer } from "@/lib/shipments-query";
+import { loadRevenueCost } from "@/lib/finance/revenue-cost";
+import { ShipmentFilterBar } from "@/app/(app)/chuyen-xe/filter-bar";
+import { RevenueCostGrid } from "@/app/(app)/bao-cao/nhap-thu-chi/revenue-cost-grid";
+import { RcLiveProvider } from "@/app/(app)/bao-cao/nhap-thu-chi/rc-live";
+import { CarrierKpis, CarrierSummary } from "./carrier-summary";
+import type { CarrierPaid } from "@/lib/finance/carrier-summary";
 
 export const metadata: Metadata = { title: "Xe thuê ngoài 3PL" };
 
@@ -26,10 +36,128 @@ type Row = {
   overdue_days: number;
 };
 
-export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+type SP = Record<string, string | string[] | undefined>;
+const MAX_ROWS = 2000;
+const RC_TABS = new Set(["tong-hop", "chuyen-3pl"]);
+
+export default async function Page({ searchParams }: { searchParams: Promise<SP> }) {
   const me = await requirePagePermission("reports.view", "receivables.view");
   const sp = await searchParams;
   const supabase = await createClient();
+  const canRc = me.permissions.has("carriers.view");
+  const f = parseShipmentFilters(sp);
+  const keep: Record<string, string> = { tu: f.tu, den: f.den };
+  if (f.kh) keep.kh = f.kh;
+  if (f.pl) keep.pl = f.pl;
+  if (f.q) keep.q = f.q;
+
+  const { active, nav } = await resolveEntityTabs({
+    basePath: "/thue-ngoai",
+    searchParams: sp,
+    keep,
+    tabs: [
+      ...(canRc ? [{ key: "tong-hop", label: "Tổng hợp theo nhà xe", custom: true }, { key: "chuyen-3pl", label: "Chi tiết chuyến 3PL", custom: true }] : []),
+      { key: "report_carrier_trips", label: "Công nợ từng chuyến" },
+      { key: "report_carrier_by_supplier", label: "Công nợ theo tháng" },
+    ],
+  });
+
+  const header = (
+    <PageHeader
+      title="Xe thuê ngoài 3PL"
+      description="Tổng hợp chuyến xe thuê ngoài lấy đúng số liệu từ bảng Nhập doanh thu và chi phí (cùng cách tính, cùng ngày nhận hàng): cước, chi hộ, chi phí khác trả nhà xe, đã trả, còn nợ. Gõ số ngay ở tab Chi tiết chuyến 3PL hoặc ở Nhập doanh thu và chi phí, hai nơi luôn khớp. In bảng kê gửi nhà xe: nút “Bảng kê 3PL”."
+      actions={
+        <div className="flex flex-wrap gap-2">
+          {canRc ? (
+            <Button asChild variant="outline">
+              <Link href={`/bao-cao/nhap-thu-chi?${new URLSearchParams({ ...keep, loc: "3pl" }).toString()}`} title="Mở bảng Nhập doanh thu và chi phí, tab Xe thuê ngoài 3PL, cùng khoảng ngày">
+                <Receipt /> Nhập doanh thu và chi phí
+              </Link>
+            </Button>
+          ) : null}
+          {canRc ? (
+            <Button asChild>
+              <Link href="/thue-ngoai/bang-ke" title="Bảng kê theo nhà xe 3PL: tick chuyến, cộng dồn tiền, in / xuất Excel">
+                <ScrollText /> Bảng kê 3PL
+              </Link>
+            </Button>
+          ) : null}
+          {me.permissions.has("receivables.pay") ? <BulkCarrierPayDialog /> : null}
+        </div>
+      }
+    />
+  );
+
+  if (active && RC_TABS.has(active)) {
+    // Cùng nguồn với Báo cáo → Nhập doanh thu và chi phí: chuyến nhận hàng trong khoảng ngày, mỗi mã chuyến một dòng
+    const qIds = f.q ? await shipmentIdsByContainer(supabase, f) : [];
+    const [listRes, view, carriers, plName] = await Promise.all([
+      applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" }, { qIds })
+        .neq("status", "cancelled")
+        .order("pickup_at")
+        .order("shipment_code")
+        .limit(MAX_ROWS),
+      loadTableView(supabase, active === "tong-hop" ? "carrier_rc_summary" : "carrier_rc_entry", me.id),
+      carrierOptions(supabase, f),
+      f.pl && f.pl !== "3pl" && f.pl !== "noi-bo" ? carrierName(supabase, f.pl) : Promise.resolve(""),
+    ]);
+    if (listRes.error) throw listRes.error;
+    const list = (listRes.data ?? []) as ShipmentListRow[];
+    const groupIds = [...new Set(list.map((r) => r.load_group_id).filter((x): x is string => Boolean(x)))];
+    if (groupIds.length) {
+      const have = new Set(list.map((r) => r.id));
+      const { data: more } = await supabase.from("shipment_list").select("*").in("load_group_id", groupIds.slice(0, 300)).neq("status", "cancelled");
+      for (const m of (more ?? []) as ShipmentListRow[]) if (!have.has(m.id)) list.push(m);
+    }
+    const { rows: all, feeCols } = await loadRevenueCost(supabase, list, { canView3pl: true });
+    const rows = all.filter((r) => r.is3pl);
+    const paidBy = await loadCarrierPaid(supabase, rows.flatMap((r) => r.ids));
+
+    const rangeText = f.tu === f.den ? `ngày ${formatDate(f.tu)}` : `từ ${formatDate(f.tu)} đến ${formatDate(f.den)}`;
+    const { pl: _pl, ...keepNoPl } = keep;
+    void _pl;
+    const detailBase = `/thue-ngoai?${new URLSearchParams({ ...keepNoPl, tab: "chuyen-3pl" }).toString()}`;
+    const has = (k: string) => me.permissions.has(k as never);
+    const canEdit = has("shipments.update") || has("dispatch.update") || has("receivables.create");
+
+    return (
+      <RcLiveProvider rows={rows}>
+        <CompactDensity />
+        {header}
+        <CarrierKpis paidBy={paidBy} />
+        <ShipmentFilterBar filters={{ ...f, tt: "" }} carriers={carriers} carrierName={plName} basePath="/thue-ngoai" keep={{ tab: active }} />
+        {nav}
+        {list.length >= MAX_ROWS ? <p className="mb-2 rounded bg-amber-50 px-4 py-2 text-xs dark:bg-amber-950">Chỉ lấy {MAX_ROWS} chuyến đầu tiên. Thu hẹp khoảng ngày hoặc thêm điều kiện lọc.</p> : null}
+        <Card className="gap-0 overflow-hidden py-0">
+          <CardContent className="border-b px-4 py-2 text-xs text-muted-foreground">
+            {active === "tong-hop" ? (
+              <>
+                Số liệu tổng hợp từ bảng <b>Nhập doanh thu và chi phí</b> (chỉ chuyến xe thuê ngoài, nhận hàng {rangeText}), gộp theo nhà xe. <b>Phải trả nhà xe</b> = Cước trả 3PL + Chi hộ trả 3PL + Chi phí khác 3PL; bốc xếp để
+                riêng. Bấm một dòng để xem chi tiết chuyến của nhà xe đó.
+              </>
+            ) : (
+              <>
+                Đúng bảng <b>Nhập doanh thu và chi phí</b>, chỉ chuyến xe thuê ngoài: bấm ô để gõ số, tự lưu, hai nơi luôn khớp. Chọn nhà xe ở ô lọc 3PL phía trên để xem riêng một nhà xe.
+              </>
+            )}
+          </CardContent>
+          {active === "tong-hop" ? (
+            <CarrierSummary paidBy={paidBy} view={view} detailBase={detailBase} rangeText={rangeText} fileTag={`${f.tu}_${f.den}`} />
+          ) : (
+            <RevenueCostGrid
+              tableKey="carrier_rc_entry"
+              feeCols={feeCols}
+              view={view}
+              canEdit={canEdit}
+              exportName={{ filename: `xe-thue-ngoai-3pl-${f.tu}_${f.den}`, title: `XE THUÊ NGOÀI 3PL – DOANH THU VÀ CHI PHÍ – Chuyến nhận hàng ${rangeText}` }}
+              emptyText={`Không có chuyến xe thuê ngoài nào nhận hàng ${rangeText}.`}
+            />
+          )}
+        </Card>
+      </RcLiveProvider>
+    );
+  }
+
   const { data, error } = await supabase
     .from("report_carrier_trips")
     .select("report_month, pay_status, carrier_freight, carrier_pass_through, carrier_total, paid_amount, remaining_amount, overdue_days")
@@ -42,31 +170,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const overdue = rows.filter((r) => Number(r.overdue_days) > 0);
   const noCost = rows.filter((r) => r.pay_status === "no_cost").length;
 
-  const { active, nav } = await resolveEntityTabs({
-    basePath: "/thue-ngoai",
-    searchParams: sp,
-    tabs: [{ key: "report_carrier_trips" }, { key: "report_carrier_by_supplier" }],
-  });
-
   return (
     <>
       <CompactDensity />
-      <PageHeader
-        title="Xe thuê ngoài 3PL"
-        description="Các chuyến chạy xe thuê ngoài: cước và phí chi hộ phải trả nhà xe, đã trả, còn nợ. Nhập chi phí 3PL ngay trên dòng: nút “Nhập chi phí” (cước 3PL, % dầu, bốc xếp, chi hộ, chi phí khác) và nút “Cước” (cước thu khách, phí, bảng giá), không cần mở Điều phối hay Quản lý chuyến. In bảng kê gửi nhà xe: nút “Bảng kê 3PL” (chọn nhà xe, Từ ngày – Đến ngày, tick chuyến để cộng dồn tiền). Mọi bảng tìm kiếm nâng cao, chọn cột, xuất Excel được."
-        actions={
-          <div className="flex flex-wrap gap-2">
-            {me.permissions.has("carriers.view") ? (
-              <Button asChild>
-                <Link href="/thue-ngoai/bang-ke" title="Bảng kê theo nhà xe 3PL: tick chuyến, cộng dồn tiền, in / xuất Excel">
-                  <ScrollText /> Bảng kê 3PL
-                </Link>
-              </Button>
-            ) : null}
-            {me.permissions.has("receivables.pay") ? <BulkCarrierPayDialog /> : null}
-          </div>
-        }
-      />
+      {header}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 xl:grid-cols-5 [&>*]:min-w-0">
         <Kpi icon={Truck} tone="blue" label="Chuyến 3PL tháng này" value={formatNumber(cur.length)} note={`Cước ${formatVND(sum(cur, "carrier_freight"))}`} />
         <Kpi icon={Receipt} tone="amber" label="Phải trả 3PL tháng này" value={formatVND(sum(cur, "carrier_total"))} note={`Gồm chi hộ ${formatVND(sum(cur, "carrier_pass_through"))}`} />
@@ -86,6 +193,23 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       </div>
     </>
   );
+}
+
+/** Công nợ phải trả nhà xe theo chuyến (đã trả) — đọc từng phần 200 chuyến, chạy song song */
+async function loadCarrierPaid(supabase: Awaited<ReturnType<typeof createClient>>, ids: string[]): Promise<CarrierPaid> {
+  const parts = Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => ids.slice(i * 200, i * 200 + 200));
+  const res = await Promise.all(
+    parts.map((p) => supabase.from("payables").select("shipment_id, amount, paid_amount").in("shipment_id", p).eq("kind", "carrier").neq("status", "cancelled")),
+  );
+  const out: CarrierPaid = {};
+  for (const { data } of res)
+    for (const r of (data ?? []) as { shipment_id: string; amount: number | string; paid_amount: number | string }[]) {
+      const o = out[r.shipment_id] ?? { amount: 0, paid: 0 };
+      o.amount += Number(r.amount) || 0;
+      o.paid += Number(r.paid_amount) || 0;
+      out[r.shipment_id] = o;
+    }
+  return out;
 }
 
 function Kpi({ icon: Icon, tone, label, value, note }: { icon: LucideIcon; tone: Tone; label: string; value: string; note: string }) {
