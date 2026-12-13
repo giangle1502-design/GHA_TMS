@@ -11,7 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { SHIPMENT_ADV_FIELDS, SHIPMENT_DATETIME_FIELDS } from "@/lib/shipments";
 
 /** pl = lọc nhà xe 3PL: id nhà xe, "3pl" (mọi chuyến 3PL), "noi-bo" (chuyến xe nội bộ), "" (tất cả) */
-export type ShipmentFilters = { tu: string; den: string; tt: string; kh: string; q: string; pl: string; adv: string[]; extraAdv?: AdvField[] };
+export type ShipmentFilters = { tu: string; den: string; tt: string; kh: string; q: string; pl: string; adv: string[]; extraAdv?: AdvField[]; /** Id chuyến khớp Số cont (shipmentIdsByContainer) */ qIds?: string[] };
 
 /** Giá trị hợp lệ của bộ lọc nhà xe 3PL */
 export function parseCarrierFilter(v: string | undefined): string {
@@ -54,7 +54,8 @@ export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { sta
   if (f.q) {
     const ors = ["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`);
     // Chuyến khớp thêm theo cột không có trong view (ví dụ Số cont), tìm sẵn ở bảng shipments
-    if (opts.qIds?.length) ors.push(`id.in.(${opts.qIds.join(",")})`);
+    const qIds = opts.qIds ?? f.qIds;
+    if (qIds?.length) ors.push(`id.in.(${qIds.join(",")})`);
     q = q.or(ors.join(","));
   }
   if (f.adv.length) {
