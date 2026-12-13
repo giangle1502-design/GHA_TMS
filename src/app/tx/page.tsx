@@ -11,6 +11,8 @@ import { AddExpenseButton, AddSheetButton, type ChiHo, type ExpenseCategory } fr
 import { ContainerCard, type ContainerInfo } from "./container-card";
 import { formatContainerNo } from "@/lib/container-no";
 import { directionsUrl } from "@/lib/maps-link";
+import { chiHoListState, type ChiHoListItem } from "@/lib/chi-ho";
+import { DriverTopTabs } from "./top-tabs";
 
 export const dynamic = "force-dynamic";
 
@@ -123,7 +125,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   const me = token ? ((await supabase.rpc("driver_link_me", { p_token: token })).data as { plate: string; driver_name: string | null } | null) : null;
   if (!me) return <PlateForm />;
 
-  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes, ptRes] = await Promise.all([
+  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes, ptRes, ptListRes] = await Promise.all([
     supabase.rpc("driver_link_trips", { p_token: token }),
     supabase.rpc("driver_link_categories", { p_token: token }),
     supabase.rpc("driver_app_settings"),
@@ -132,6 +134,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     supabase.rpc("driver_link_goods", { p_token: token }),
     supabase.rpc("driver_link_place_extras", { p_token: token }),
     supabase.rpc("driver_link_pass_through", { p_token: token }),
+    supabase.rpc("driver_link_pass_through_list", { p_token: token }),
   ]);
   // Chuyến có tick "Có chi hộ" + loại chi phí chi hộ (CSDL chưa nâng cấp 9047 thì không cảnh báo)
   const pt = (ptRes.data ?? null) as { trips?: { shipment_id: string; entered: number }[]; categories?: string[] } | null;
@@ -164,6 +167,8 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   // Chuyến có chi hộ đã xong mà tài xế chưa nhập phí chi hộ: nhắc ở đầu trang, ghi rõ mã chuyến
   const ptMissing = trips.filter((t) => t.pass_through && !t.outsourced && t.status === "driver_completed" && !chiHoEntered(t));
   const settings = parseDriverAppSettings(cfg.data);
+  // Số chuyến có chi hộ chưa nhập phí, hiện trên tab "Chi hộ" (CSDL chưa nâng cấp 9064 thì không hiện số)
+  const chiHoCount = ptListRes.error ? null : ((ptListRes.data ?? []) as ChiHoListItem[]).filter((x) => chiHoListState(x, settings.expense_sheet_photo) !== "entered").length;
   const categories = ((fin.data as { categories?: ExpenseCategory[] } | null)?.categories ?? []) as ExpenseCategory[];
 
   // Tài xế chỉ thấy MỘT chuyến; xong chuyến bấm "Tìm chuyến khác" mới thấy chuyến tiếp theo
@@ -171,6 +176,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
 
   return (
     <div className="space-y-4">
+      {settings.expense_enabled ? <DriverTopTabs active="nhan" chiHoMissing={chiHoCount} /> : null}
       <div className="flex items-center justify-between gap-3 rounded-2xl bg-card p-4 shadow-xs">
         <div className="flex items-center gap-3">
           <div className="flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -192,11 +198,11 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
           <div>
             <b>Chuyến có phí chi hộ, chưa nhập:</b> <span className="font-mono font-semibold">{ptMissing.map((t) => t.shipment_code).join(", ")}</span>
             <div>
-              Vào tab{" "}
+              Bấm tab{" "}
               <Link href="/tx/chi-ho" className="font-semibold text-primary underline">
-                Cont chờ chi hộ
+                Chi hộ
               </Link>{" "}
-              (dưới cùng), gõ số cont rồi bấm vào chuyến để nhập phí.
+              ở đầu màn hình, gõ số cont rồi bấm vào chuyến để nhập phí.
             </div>
           </div>
         </div>
