@@ -205,6 +205,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       emptyReturn: g.empty_return_name ?? "",
       driver: g.driver_name ?? "",
       carrier: g.carrier_name ?? "",
+      carrierId: g.carrier_supplier_id ?? null,
       is3pl: opts.canView3pl && is3pl,
       billed,
       cancelled,

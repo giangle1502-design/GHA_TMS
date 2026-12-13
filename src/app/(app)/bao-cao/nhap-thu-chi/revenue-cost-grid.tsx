@@ -46,7 +46,10 @@ export function RevenueCostGrid({
   canEdit,
   exportName,
   emptyText,
+  tableKey = "revenue_cost_entry",
 }: {
+  /** Khóa lưu cấu hình cột (trang khác dùng lại bảng này thì đặt khóa riêng) */
+  tableKey?: string;
   feeCols: RcFeeCol[];
   view: TableViewConfig | null;
   canEdit: boolean;
@@ -347,7 +350,7 @@ export function RevenueCostGrid({
   return (
     <>
       <ReportGrid
-        tableKey="revenue_cost_entry"
+        tableKey={tableKey}
         rows={rows}
         columns={columns}
         view={view}

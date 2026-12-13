@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { summarizeByCarrier } from "@/lib/finance/carrier-summary";
 import { rcAllRefs, rcLock, rcText, rcValue, type RcRow } from "@/lib/finance/revenue-cost-types";
 
 const row = (p: Partial<RcRow> = {}): RcRow => ({
@@ -15,6 +16,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   emptyReturn: "",
   driver: "",
   carrier: "",
+  carrierId: null,
   is3pl: false,
   billed: false,
   cancelled: false,
@@ -95,5 +97,20 @@ describe("Nhập doanh thu và chi phí", () => {
     expect(rcText(r2, "invoice")).toBe("0009");
     expect(rcLock(r2, "invoice")).toBe("");
     expect(rcAllRefs(r2)).toBe("0009, 0001");
+  });
+});
+
+describe("Xe thuê ngoài 3PL: tổng hợp theo nhà xe từ bảng Nhập doanh thu và chi phí", () => {
+  it("gộp theo nhà xe, bỏ xe nội bộ và chuyến hủy, tính đã trả / còn nợ", () => {
+    const c3 = (freight: number, pass: number, other = 0, loading = 0) => ({ price: null, fuel: null, freight, pass, other, loading, lock: {} });
+    const rows = [
+      row({ id: "a", ids: ["a", "a2"], is3pl: true, carrierId: "n1", carrier: "Nhà xe 1", revenue: 5_000_000, profit: 1_000_000, c3: c3(3_000_000, 500_000, 0, 200_000) }),
+      row({ id: "b", ids: ["b"], is3pl: true, carrierId: "n1", carrier: "Nhà xe 1", revenue: 2_000_000, profit: 2_000_000, passDiff: "lệch", c3: c3(0, 0) }),
+      row({ id: "c", ids: ["c"], is3pl: false, revenue: 9_000_000, c3: c3(0, 0) }),
+      row({ id: "d", ids: ["d"], is3pl: true, cancelled: true, carrierId: "n1", carrier: "Nhà xe 1", c3: c3(1_000_000, 0) }),
+    ];
+    const [s, ...rest] = summarizeByCarrier(rows, { a2: { amount: 3_500_000, paid: 1_000_000 } });
+    expect(rest).toHaveLength(0);
+    expect(s).toMatchObject({ id: "n1", trips: 2, revenue: 7_000_000, freight: 3_000_000, pass: 500_000, loading: 200_000, payable: 3_500_000, paid: 1_000_000, remaining: 2_500_000, noFreight: 1, passDiff: 1, profit: 3_000_000 });
   });
 });
