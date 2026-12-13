@@ -14,7 +14,7 @@ import { addDaysYMD, formatVND, startOfDayVN } from "@/lib/format";
 import { SHIPMENT_STATUS, parseStatusSort } from "@/lib/status";
 import { TONE_BADGE } from "@/lib/tones";
 import type { ShipmentListRow } from "@/lib/shipments";
-import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields, type ShipmentFilters } from "@/lib/shipments-query";
+import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields, type ShipmentFilters, shipmentIdsByContainer } from "@/lib/shipments-query";
 import { PageHeader } from "@/components/layout/page-header";
 import { CompactDensity } from "@/components/layout/compact-density";
 import { Card } from "@/components/ui/card";
@@ -63,6 +63,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Lọc, gom chuyến theo nhà xe 3PL: chỉ người có quyền xem 3PL (tài khoản khách không thấy)
   const canView3pl = me.permissions.has("carriers.view");
   if (!canView3pl) f.pl = "";
+  // Ô Tìm kiếm tìm cả Số cont (cột không có trong view shipment_list)
+  if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
   // Sắp xếp theo tình trạng chuyến (?sx=tt | tt-giam); đang lọc một tình trạng thì không cần
   const sxRaw = parseStatusSort(one(sp.sx));
   const sx = f.tt && f.tt !== "tat-ca" && f.tt !== "tre" && f.tt !== "cho-duyet" ? "" : sxRaw;
@@ -83,7 +85,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const [listRes, sumRes, view, advLabels, carriers, plName] = await Promise.all([
     listPromise,
     // Đếm theo trạng thái và cộng tiền trên toàn bộ kết quả lọc (không theo trang)
-    f.adv.length || f.pl
+    f.adv.length || f.pl || f.qIds?.length
       ? summarize(supabase, f)
       : supabase.rpc("shipment_list_summary", {
           p_from: startOfDayVN(f.tu),

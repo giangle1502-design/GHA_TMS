@@ -10,7 +10,7 @@ import { LOCKED_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipm
 import { formatValue } from "@/lib/entities/record";
 import { computeFormula } from "@/lib/formula";
 import { formulaVars } from "@/lib/entities/definitions";
-import { applyShipmentFilters, parseShipmentFilters, shipmentCustomFields } from "@/lib/shipments-query";
+import { applyShipmentFilters, parseShipmentFilters, shipmentCustomFields, shipmentIdsByContainer } from "@/lib/shipments-query";
 import type { ShipmentListRow } from "@/lib/shipments";
 
 /** Các trường được sửa nhanh trên bảng; mọi thay đổi được ghi nhật ký hệ thống (trigger audit) */
@@ -70,6 +70,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
     const supabase = await createClient();
     const custom = await shipmentCustomFields(supabase, me.permissions);
     const f = parseShipmentFilters(sp, custom.adv);
+    if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
     const canView3pl = me.permissions.has("carriers.view");
     if (!canView3pl) f.pl = "";
     let q = applyShipmentFilters(supabase.from("shipment_list").select("*"), f).neq("status", "cancelled");

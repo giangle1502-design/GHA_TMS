@@ -14,7 +14,7 @@ import { TONE_BADGE } from "@/lib/tones";
 import { isLate, SHIPMENT_ADV_FIELDS, type ShipmentListRow } from "@/lib/shipments";
 import { isUuid } from "@/lib/entities/record";
 import { loadCustomFields, loadTableView } from "@/lib/entities/server";
-import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, driverAppCarrierIds, parseShipmentFilters, shipmentCustomFields } from "@/lib/shipments-query";
+import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, driverAppCarrierIds, parseShipmentFilters, shipmentCustomFields, shipmentIdsByContainer } from "@/lib/shipments-query";
 import { loadFreeVehicles } from "@/lib/free-vehicles";
 import { dispatchExtraColumns } from "@/lib/dispatch-columns";
 import { PageHeader } from "@/components/layout/page-header";
@@ -73,6 +73,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   // Lọc, sắp xếp theo nhà xe 3PL: chỉ người có quyền xem 3PL (tài khoản khách không thấy)
   const canView3pl = me.permissions.has("carriers.view");
   if (!canView3pl) f.pl = "";
+  // Ô Tìm kiếm tìm cả Số cont (cột không có trong view shipment_list)
+  if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
 
   // Chuyến hủy không hiện ở Điều phối: xem và khôi phục ở danh sách Chuyến hủy
   let listQ = applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" }).neq("status", "cancelled");
@@ -128,7 +130,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     (r) =>
       (!f.kh || r.customer_id === f.kh) &&
       (!f.pl || (f.pl === "3pl" ? Boolean(r.carrier_supplier_id) : f.pl === "noi-bo" ? !r.carrier_supplier_id : r.carrier_supplier_id === f.pl)) &&
-      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes].some((v) => v?.toLowerCase().includes(term))),
+      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes, r.container_no].some((v) => v?.toLowerCase().includes(term))),
   );
   // Chuyến đã giao (chờ quyết toán, đã đóng) không còn việc điều phối: ẩn khỏi danh sách mặc định, xem ở tab trạng thái
   const DONE = ["driver_completed", "closed"];
