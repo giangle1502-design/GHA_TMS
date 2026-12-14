@@ -53,6 +53,7 @@ export const BASE_STATEMENT_COLUMNS: StatementColumn[] = [
   { key: "customer_code", label: "Khách hàng", kind: "text", group: "Chung", width: 10 },
   { key: "route_label", label: "Tuyến đường", kind: "text", group: "Tuyến", width: 32 },
   { key: "invoice_info", label: "Thông tin xuất hóa đơn", kind: "text", group: "Tuyến", width: 34 },
+  { key: "invoice_refs", label: "Số hóa đơn", kind: "text", group: "Chung", width: 26 },
   { key: "pickup_name", label: "Điểm nhận", kind: "text", group: "Tuyến", width: 22 },
   { key: "delivery_name", label: "Điểm giao", kind: "text", group: "Tuyến", width: 22 },
   { key: "empty_return_name", label: "Điểm hạ rỗng", kind: "text", group: "Tuyến", width: 20 },
@@ -100,6 +101,7 @@ export const DEFAULT_STATEMENT_COLUMNS = [
   "transport_fee",
   "freight_reason",
   "pass_through_fee",
+  "invoice_refs",
   "declaration_fee",
   "loading_fee",
   "amount_due",
@@ -184,7 +186,48 @@ export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: str
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
 
-export const STATEMENT_CONFIG_VERSION = 5;
+export const STATEMENT_CONFIG_VERSION = 6;
+
+/** Một dòng của cột "Số hóa đơn": số HĐ của một loại phí (phí hạ, phí nâng, phí cược...) */
+export type FeeInvoiceRef = { feeName: string; ref: string };
+
+/** Thứ tự LE 14/12: hạ, nâng, cược trước, các phí khác sau (giữ thứ tự loại phí) */
+function feeRefRank(name: string): number {
+  const n = name.toLowerCase();
+  if (/(^|\s)hạ(\s|$)/.test(n) && !/rỗng|trái tuyến/.test(n)) return 0;
+  if (/(^|\s)nâng(\s|$)/.test(n)) return 1;
+  if (/(^|\s)cược(\s|$)/.test(n)) return 2;
+  return 3;
+}
+
+/**
+ * Cột "Số hóa đơn" (LE 14/12): gộp số hóa đơn của các loại phí có tiền vào một ô, mỗi phí một dòng:
+ * "Số hóa đơn hạ: 11112" / "Số hóa đơn nâng: 23434" / "Số hóa đơn cược: 44556".
+ * refs theo thứ tự loại phí; phí không có số hóa đơn thì không hiện dòng.
+ */
+export function feeInvoiceText(refs: FeeInvoiceRef[]): string | null {
+  const byFee = new Map<string, string[]>();
+  for (const r of refs) {
+    const ref = r.ref?.trim();
+    if (!ref) continue;
+    const list = byFee.get(r.feeName) ?? [];
+    for (const x of ref.split(/\s*,\s*/)) if (x && !list.includes(x)) list.push(x);
+    byFee.set(r.feeName, list);
+  }
+  const lines = [...byFee.entries()]
+    .map(([name, list], i) => ({ i, rank: feeRefRank(name), name, list }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(({ name, list }) => {
+      const short = name
+        .trim()
+        .replace(/^phí\s+/i, "")
+        .replace(/\s+(cont|container)$/i, "")
+        .trim();
+      const label = short ? `Số hóa đơn ${short.charAt(0).toLowerCase()}${short.slice(1)}` : "Số hóa đơn";
+      return `${label}: ${list.join(", ")}`;
+    });
+  return lines.join("\n") || null;
+}
 
 /**
  * Nâng mẫu cũ một lần:
@@ -231,6 +274,12 @@ function upgradeConfig(c: StatementConfig, catalog: StatementColumn[]): Statemen
     const anchor = ["freight_total", "transport_fee"].find((k) => cols.includes(k));
     if (anchor && !cols.includes("freight_reason")) cols.splice(cols.indexOf(anchor) + 1, 0, "freight_reason");
   }
+  if (c.v < 6 && !cols.includes("invoice_refs")) {
+    // v6 (LE 14/12): cột Số hóa đơn (gộp số HĐ phí hạ / nâng / cược) ngay sau cột phí chi hộ, không có thì trước Ghi chú
+    const anchor = ["pass_through_fee", "c_pass_through"].find((k) => cols.includes(k));
+    const at = anchor ? cols.indexOf(anchor) + 1 : cols.includes("notes") ? cols.indexOf("notes") : cols.length;
+    cols.splice(at, 0, "invoice_refs");
+  }
   return { ...c, columns: cols.slice(0, 60), payColumns, v: STATEMENT_CONFIG_VERSION };
 }
 
@@ -272,6 +321,7 @@ const CARRIER_COMMON_KEYS = [
   "goods_tons",
   "goods_detail",
   "invoice_info",
+  "invoice_refs",
   "quantity",
   "pricing_unit",
   "notes",
@@ -313,6 +363,7 @@ export const DEFAULT_CARRIER_COLUMNS = [
   "c_fuel_pct",
   "c_freight",
   "c_pass_through",
+  "invoice_refs",
   "c_loading",
   "c_other",
   "c_total",

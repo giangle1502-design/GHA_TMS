@@ -210,6 +210,11 @@ export function mergeStatementGroups(
       else if (kind === "index") cells[k] = vals[0];
       else cells[k] = distinct.length ? distinct.join(k === "shipment_code" || k === "order_code" ? " + " : k === "goods_detail" ? "\n" : k === "notes" || k === "trip_notes" || k === "invoice_info" ? "; " : ", ") : null;
     }
+    // Xe ghép: cột Số hóa đơn gộp các dòng "Số hóa đơn hạ: ..." của mọi đơn, bỏ dòng trùng
+    if (keys.has("invoice_refs")) {
+      const lines = [...new Set(list.flatMap((x) => String(x.cells.invoice_refs ?? "").split("\n")).filter(Boolean))];
+      cells.invoice_refs = lines.join("\n") || null;
+    }
     // Xe ghép: cột Mã hàng chỉ giữ một dòng "Số lượng tổng" (cộng cả nhóm), rồi từng mã hàng của các đơn
     if (typeof cells.goods_detail === "string") {
       const lines = cells.goods_detail.split("\n").filter((l) => l && !l.startsWith("Số lượng tổng:"));

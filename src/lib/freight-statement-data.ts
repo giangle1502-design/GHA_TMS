@@ -10,8 +10,10 @@ import {
   CARRIER_BASE_COLUMNS,
   STATEMENT_ALL_CUSTOMERS,
   STATEMENT_STATUS_OPTIONS,
+  feeInvoiceText,
   freightReason,
   invoiceText,
+  type FeeInvoiceRef,
   statementRouteLabel,
   type StatementColumn,
   type StatementCustomer,
@@ -144,21 +146,30 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
   const rowsIn = list.slice(0, STATEMENT_MAX_ROWS);
 
   // Số tiền từng loại phí của từng chuyến (đọc theo lô 200 mã)
+  // kèm số hóa đơn từng phí cho cột "Số hóa đơn" (tài khoản khách: view cần SQL 9065, chưa chạy thì bỏ trống cột)
   const fees = new Map<string, Record<string, number>>();
+  const feeRefs = new Map<string, FeeInvoiceRef[]>();
+  const feeName = new Map(feeTypes.map((t) => [t.id, t.name]));
+  let withRef = true;
   for (let i = 0; i < rowsIn.length; i += 200) {
-    const { data, error } = await supabase
-      .from(portal ? "statement_shipment_fees" : "shipment_fees")
-      .select("shipment_id, fee_type_id, amount")
-      .in(
-        "shipment_id",
-        rowsIn.slice(i, i + 200).map((r) => r.id),
-      );
-    if (error) throw error;
-    for (const f of (data ?? []) as { shipment_id: string; fee_type_id: string | null; amount: number }[]) {
+    const chunk = rowsIn.slice(i, i + 200).map((r) => r.id);
+    const read = (cols: string) =>
+      supabase
+        .from(portal ? "statement_shipment_fees" : "shipment_fees")
+        .select(cols)
+        .in("shipment_id", chunk);
+    let res = await read(withRef ? "shipment_id, fee_type_id, amount, ref_no" : "shipment_id, fee_type_id, amount");
+    if (res.error && withRef && portal) {
+      withRef = false;
+      res = await read("shipment_id, fee_type_id, amount");
+    }
+    if (res.error) throw res.error;
+    for (const f of (res.data ?? []) as unknown as { shipment_id: string; fee_type_id: string | null; amount: number; ref_no?: string | null }[]) {
       if (!f.fee_type_id) continue;
       const m = fees.get(f.shipment_id) ?? {};
       m[`fee_${f.fee_type_id}`] = (m[`fee_${f.fee_type_id}`] ?? 0) + Number(f.amount);
       fees.set(f.shipment_id, m);
+      if (f.ref_no?.trim() && Number(f.amount) !== 0) feeRefs.set(f.shipment_id, [...(feeRefs.get(f.shipment_id) ?? []), { feeName: feeName.get(f.fee_type_id) ?? "", ref: f.ref_no }]);
     }
   }
 
@@ -184,6 +195,7 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
   const [extra, trip] = await Promise.all([dispatchExtraColumns(supabase, perms, rowsIn), loadTripExtras(supabase, rowsIn, portal)]);
   const catalog = buildCatalog(extra.columns, feeTypes);
   const freightFeeKeys = catalog.filter((c) => c.inFreight).map((c) => c.key);
+  const feeOrder = new Map(feeTypes.map((t, i) => [t.name, i]));
   const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
   const rows: StatementRow[] = rowsIn.map((r, i) => {
     const f = fees.get(r.id) ?? {};
@@ -199,6 +211,7 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
       customer_code: r.customer_code ?? null,
       route_label: statementRouteLabel(r),
       invoice_info: invoiceText(r.pickup_location_id ? billing.get(r.pickup_location_id) : null, r.delivery_location_id ? billing.get(r.delivery_location_id) : null) || null,
+      invoice_refs: feeInvoiceText(sortRefs(feeRefs.get(r.id) ?? [], feeOrder)),
       pickup_name: r.pickup_name,
       delivery_name: r.delivery_name,
       empty_return_name: r.empty_return_name ?? null,
@@ -243,6 +256,11 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
     truncated,
     notDelivered: notDeliveredRes.count ?? 0,
   };
+}
+
+/** Số hóa đơn theo thứ tự loại phí (như thứ tự cột phí) */
+function sortRefs(refs: FeeInvoiceRef[], order: Map<string, number>): FeeInvoiceRef[] {
+  return [...refs].sort((a, b) => (order.get(a.feeName) ?? 999) - (order.get(b.feeName) ?? 999));
 }
 
 function buildCatalog(
@@ -309,6 +327,7 @@ type CarrierCostLine = {
   amount: number;
   supplier_id: string | null;
   note: string | null;
+  ref_no: string | null;
 };
 
 const PAY_LABEL: Record<string, string> = {
@@ -385,14 +404,23 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
   // Khoản trả nhà xe của từng chuyến (bỏ khoản trả đơn vị bốc xếp khác) + tình trạng thanh toán
   const lines = new Map<string, CarrierCostLine[]>();
   const pay = new Map<string, { paid_amount: number; remaining_amount: number; pay_status: string; invoice_no: string | null }>();
+  // Số hóa đơn phí thu khách cùng loại (phí hạ / nâng / cược): dùng khi khoản trả 3PL chưa ghi số hóa đơn
+  const custRef = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
-    const [cRes, pRes] = await Promise.all([
-      supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, quantity, unit_price, fuel_pct, amount, supplier_id, note").in("shipment_id", chunk),
+    const [cRes, pRes, fRes] = await Promise.all([
+      supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, quantity, unit_price, fuel_pct, amount, supplier_id, note, ref_no").in("shipment_id", chunk),
       supabase.from("report_carrier_trips").select("id, paid_amount, remaining_amount, pay_status, invoice_no").in("id", chunk),
+      supabase.from("shipment_fees").select("shipment_id, fee_type_id, ref_no").in("shipment_id", chunk).not("ref_no", "is", null),
     ]);
     if (cRes.error) throw cRes.error;
     if (pRes.error) throw pRes.error;
+    if (fRes.error) throw fRes.error;
+    for (const f of (fRes.data ?? []) as { shipment_id: string; fee_type_id: string | null; ref_no: string | null }[]) {
+      if (!f.fee_type_id || !f.ref_no?.trim()) continue;
+      const k = `${f.shipment_id}|${f.fee_type_id}`;
+      custRef.set(k, [custRef.get(k), f.ref_no.trim()].filter(Boolean).join(", "));
+    }
     for (const l of (cRes.data ?? []) as CarrierCostLine[]) {
       if (l.supplier_id && l.supplier_id !== sup.id) continue;
       lines.set(l.shipment_id, [...(lines.get(l.shipment_id) ?? []), l]);
@@ -402,6 +430,8 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
 
   const [extra, trip, billing] = await Promise.all([dispatchExtraColumns(supabase, perms, rowsIn), loadTripExtras(supabase, rowsIn, false), loadBilling(supabase, rowsIn)]);
   const catalog = buildCatalog(extra.columns, feeTypes, CARRIER_BASE_COLUMNS);
+  const feeName = new Map(feeTypes.map((t) => [t.id, t.name]));
+  const feeOrder = new Map(feeTypes.map((t, i) => [t.name, i]));
   const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
   const sum = (ls: CarrierCostLine[]) => ls.reduce((a, l) => a + Number(l.amount), 0);
   const single = (vals: (number | null)[]) => {
@@ -418,6 +448,9 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
     const pm = pay.get(r.id);
     const byFee: Record<string, number> = {};
     for (const l of ls) if (l.fee_type_id) byFee[`fee_${l.fee_type_id}`] = (byFee[`fee_${l.fee_type_id}`] ?? 0) + Number(l.amount);
+    const feeRefs: FeeInvoiceRef[] = ls
+      .filter((l) => l.fee_type_id && l.cost_kind !== "freight" && Number(l.amount) !== 0)
+      .map((l) => ({ feeName: feeName.get(l.fee_type_id!) ?? "", ref: l.ref_no?.trim() || custRef.get(`${r.id}|${l.fee_type_id}`) || "" }));
     const cells: StatementRow["cells"] = {
       stt: i + 1,
       pickup_at: formatDate(r.pickup_at),
@@ -427,6 +460,7 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
       customer_code: r.customer_code ?? null,
       route_label: statementRouteLabel(r),
       invoice_info: invoiceText(r.pickup_location_id ? billing.get(r.pickup_location_id) : null, r.delivery_location_id ? billing.get(r.delivery_location_id) : null) || null,
+      invoice_refs: feeInvoiceText(sortRefs(feeRefs, feeOrder)),
       pickup_name: r.pickup_name,
       delivery_name: r.delivery_name,
       empty_return_name: r.empty_return_name ?? null,
