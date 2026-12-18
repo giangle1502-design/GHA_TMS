@@ -33,6 +33,7 @@ import {
 import type { StatementData } from "@/lib/freight-statement-data";
 import { deleteStatementTemplate, exportStatementExcel, saveStatementTemplate } from "./actions";
 import { exportCarrierStatementExcel } from "../../thue-ngoai/bang-ke/actions";
+import { InvoiceInfoWarning } from "./invoice-info-warning";
 
 export type StatementTemplate = { id: string; name: string; shared: boolean; config: StatementConfig };
 
@@ -106,6 +107,8 @@ export function StatementBuilder({
   const [panel, setPanel] = useState<"" | "cot" | "dau-trang" | "luu">("");
   const [q, setQ] = useState("");
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  /** Chỉ hiện chuyến thiếu Thông tin xuất hóa đơn (lọc như ô tìm kiếm) */
+  const [onlyMissing, setOnlyMissing] = useState(false);
 
   // Đổi khách hàng: tự chọn mẫu gắn với khách đó (nếu chưa sửa dở mẫu đang dùng)
   const [prevKh, setPrevKh] = useState(partyId);
@@ -140,9 +143,10 @@ export function StatementBuilder({
   const cols = useMemo(() => resolveColumns(data.catalog, shownConfig), [data.catalog, shownConfig]);
   const term = norm(q.trim());
   const shownRows = useMemo(() => {
-    if (!term) return data.rows;
-    return data.rows.filter((r) => norm(Object.values(r.cells).filter((v) => v !== null).join(" ")).includes(term));
-  }, [data.rows, term]);
+    const base = onlyMissing ? data.rows.filter((r) => r.invoiceMissing?.length) : data.rows;
+    if (!term) return base;
+    return base.filter((r) => norm(Object.values(r.cells).filter((v) => v !== null).join(" ")).includes(term));
+  }, [data.rows, term, onlyMissing]);
   // Dòng đưa vào bảng kê: đang hiện theo ô tìm kiếm và không bị bỏ tích; STT đánh lại liên tục
   const included = useMemo(
     () => shownRows.filter((r) => !excluded.has(r.id)).map((r, i) => ({ ...r, cells: { ...r.cells, stt: i + 1 } })),
@@ -173,8 +177,16 @@ export function StatementBuilder({
     setDirty(false);
   }
 
+  /** LE 18/12: nhắc khi bảng kê còn chuyến thiếu "Cước vận chuyển hạt nhựa từ … đến …" */
+  function warnInvoiceInfo() {
+    if (readOnly) return;
+    const n = included.filter((r) => r.invoiceMissing?.length).length;
+    if (n) toast.warning(`Còn ${n} chuyến thiếu Thông tin xuất hóa đơn “Cước vận chuyển hạt nhựa từ … đến …”. Xem khung cảnh báo màu vàng phía trên bảng kê.`, { duration: 8000 });
+  }
+
   function exportExcel() {
     if (!customer) return void toast.error(carrier ? "Chọn nhà xe 3PL trước." : "Chọn khách hàng trước.");
+    warnInvoiceInfo();
     const includedIds = new Set(included.map((r) => r.id));
     const excludeIds = data.rows.filter((x) => !includedIds.has(x.id)).map((x) => x.id);
     startBusy(async () => {
@@ -195,6 +207,7 @@ export function StatementBuilder({
 
   function printPdf() {
     if (!customer) return void toast.error(carrier ? "Chọn nhà xe 3PL trước." : "Chọn khách hàng trước.");
+    warnInvoiceInfo();
     // Tên tệp PDF gợi ý khi chọn "Lưu dưới dạng PDF" lấy từ tiêu đề trang
     const old = document.title;
     document.title = `${carrier ? "Bang ke 3PL" : "Bang ke cuoc"} ${customer.code} ${filters.tu.slice(5, 7)}-${filters.tu.slice(0, 4)}`;
@@ -419,6 +432,7 @@ export function StatementBuilder({
               {included.length} / {data.rows.length} chuyến được đưa vào bảng kê
               {excluded.size ? ` · đã bỏ tích ${excluded.size} chuyến` : ""}
               {term ? " · đang lọc theo ô tìm kiếm (chỉ dòng đang hiện được in và xuất)" : ""}
+              {onlyMissing ? " · đang chỉ hiện chuyến thiếu thông tin xuất hóa đơn (chỉ dòng đang hiện được in và xuất)" : ""}
             </span>
             {excluded.size ? (
               <Button variant="ghost" size="sm" onClick={() => setExcluded(new Set())}>
@@ -427,6 +441,7 @@ export function StatementBuilder({
             ) : null}
           </div>
         ) : null}
+        {customer && !readOnly ? <InvoiceInfoWarning rows={included} onlyMissing={onlyMissing} setOnlyMissing={setOnlyMissing} /> : null}
         {data.truncated ? <p className="mb-2 text-sm text-amber-700">Kỳ này có hơn {maxRows.toLocaleString("en-US")} chuyến: bảng kê chỉ lấy {maxRows.toLocaleString("en-US")} chuyến đầu. Hãy chia nhỏ khoảng ngày.</p> : null}
         {customer && data.notDelivered ? (
           <p className="mb-2 text-sm text-muted-foreground">
@@ -516,7 +531,12 @@ export function StatementBuilder({
                       {cols.map((c) => (
                         <td
                           key={c.key}
-                          className={cn("border border-black px-1 py-1", c.kind !== "text" ? "whitespace-nowrap" : "whitespace-pre-line")}
+                          className={cn(
+                            "border border-black px-1 py-1",
+                            c.kind !== "text" ? "whitespace-nowrap" : "whitespace-pre-line",
+                            !readOnly && c.key === "invoice_info" && r.invoiceMissing?.length && "bg-amber-100 print:bg-transparent",
+                          )}
+                          title={!readOnly && c.key === "invoice_info" && r.invoiceMissing?.length ? `Thiếu ${r.invoiceMissing.map((x) => (x.side === "pickup" ? "“từ …” (điểm nhận)" : "“đến …” (điểm giao)")).join(" và ")}` : undefined}
                           style={{ textAlign: c.h, verticalAlign: c.v }}
                         >
                           {c.key === "stt" ? (sttOf.get(r.id) ?? "") : formatStatementCell(c.kind, r.cells[c.key])}

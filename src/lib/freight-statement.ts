@@ -18,7 +18,9 @@ export type StatementColumn = {
   inFreight?: boolean;
 };
 
-export type StatementRow = { id: string; cells: Record<string, string | number | null> };
+/** Điểm nhận / điểm giao của chuyến chưa có "Thông tin xuất hóa đơn" (LE 18/12: cảnh báo khi lập bảng kê) */
+export type InvoiceMissing = { side: "pickup" | "delivery"; locationId: string | null; name: string | null };
+export type StatementRow = { id: string; cells: Record<string, string | number | null>; invoiceMissing?: InvoiceMissing[] };
 
 export type StatementCustomer = { id: string; code: string; name: string; tax_code: string | null; billing_address: string | null };
 
@@ -122,13 +124,28 @@ export function statementRouteLabel(r: { route_label?: string | null; pickup_nam
 
 /**
  * "Thông tin xuất hóa đơn" giống app QLVT cũ: Cước vận chuyển hạt nhựa từ <TT HĐ điểm nhận> đến <TT HĐ điểm giao>.
- * Thông tin lấy ở ô "Địa chỉ xuất hóa đơn" của địa điểm. Điểm phổ biến (để trống) thì bỏ qua phần đó.
+ * Thông tin lấy ở ô "Địa chỉ xuất hóa đơn" của địa điểm. Thiếu phần nào thì bỏ phần đó và bảng kê cảnh báo (invoiceMissingOf).
  */
 export function invoiceText(fromInfo: string | null | undefined, toInfo: string | null | undefined): string {
   const f = String(fromInfo ?? "").trim();
   const t = String(toInfo ?? "").trim();
   if (!f && !t) return "";
   return `Cước vận chuyển hạt nhựa${f ? ` từ ${f}` : ""}${t ? ` đến ${t}` : ""}`;
+}
+
+/**
+ * Thông tin xuất hóa đơn phải đủ "Cước vận chuyển hạt nhựa từ … đến …": trả về phía còn thiếu
+ * (điểm chưa chọn hoặc ô "Thông tin xuất hóa đơn" của địa điểm để trống). Rỗng = đủ.
+ */
+export function invoiceMissingOf(
+  r: { pickup_location_id?: string | null; delivery_location_id?: string | null; pickup_name?: string | null; delivery_name?: string | null },
+  billing: Map<string, string | null>,
+): InvoiceMissing[] {
+  const out: InvoiceMissing[] = [];
+  const has = (id: string | null | undefined) => Boolean(id && String(billing.get(id) ?? "").trim());
+  if (!has(r.pickup_location_id)) out.push({ side: "pickup", locationId: r.pickup_location_id ?? null, name: r.pickup_name ?? null });
+  if (!has(r.delivery_location_id)) out.push({ side: "delivery", locationId: r.delivery_location_id ?? null, name: r.delivery_name ?? null });
+  return out;
 }
 
 export const CONT_NO_RE = /s[oố]\s*cont/i;

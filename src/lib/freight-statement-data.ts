@@ -13,6 +13,7 @@ import {
   feeInvoiceText,
   freightReason,
   invoiceText,
+  invoiceMissingOf,
   type FeeInvoiceRef,
   statementRouteLabel,
   type StatementColumn,
@@ -243,7 +244,7 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
       const [text, sortVal] = extra.values[r.id]?.[c.key] ?? ["", null];
       cells[c.key] = c.numeric && typeof sortVal === "number" ? sortVal : text || null;
     }
-    return { id: r.id, cells };
+    return { id: r.id, cells, invoiceMissing: invoiceMissingOf(r, billing) };
   });
 
   // Lý do tính sau khi gộp xe ghép (một dòng / mã chuyến) để khớp đúng số tiền trên dòng
@@ -493,7 +494,7 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
       const [text, sortVal] = extra.values[r.id]?.[c.key] ?? ["", null];
       cells[c.key] = c.numeric && typeof sortVal === "number" ? sortVal : text || null;
     }
-    return { id: r.id, cells };
+    return { id: r.id, cells, invoiceMissing: invoiceMissingOf(r, billing) };
   });
 
   return {
