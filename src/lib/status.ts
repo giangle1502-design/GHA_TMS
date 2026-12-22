@@ -26,7 +26,7 @@ export const parseStatusSort = (v: string | undefined | null): StatusSort => (v 
 export const DOCUMENT_STATUS: StatusOption[] = [
   { value: "missing", label: "Chưa có chứng từ", tone: "gray" },
   { value: "submitted", label: "Đã nộp", tone: "blue" },
-  { value: "verified", label: "Đã xác nhận", tone: "green" },
+  { value: "verified", label: "Đủ chứng từ", tone: "green" },
   { value: "rejected", label: "Yêu cầu nộp lại", tone: "red" },
 ];
 

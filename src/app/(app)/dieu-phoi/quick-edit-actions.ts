@@ -179,3 +179,51 @@ export async function setShipmentFeeFlag(input: z.input<typeof feeFlagSchema>): 
     `${input.value ? "Đã tick" : "Đã bỏ tick"} ${input.flag === "loading" ? "Có chi phí bốc xếp" : "Có chi hộ"}.`,
   );
 }
+
+const docCompleteSchema = z.object({ shipmentId: z.uuid(), value: z.boolean() });
+
+/**
+ * Tick / bỏ tick "Đủ chứng từ" ngay trên dòng Quản lý chuyến: ghi document_status = verified (nhật ký trạng thái tự ghi).
+ * Bỏ tick: có tệp chứng từ thì về "Đã nộp", không có thì về trạng thái trước khi tick.
+ */
+export async function setShipmentDocComplete(
+  input: z.input<typeof docCompleteSchema>,
+): Promise<ActionResult<{ id: string; document_status: string; version: number }>> {
+  return runAction(
+    async () => {
+      await requirePermission("dispatch.update", "shipments.update");
+      const p = docCompleteSchema.safeParse(input);
+      if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+      const { shipmentId, value } = p.data;
+      const supabase = await createClient();
+      let next = "verified";
+      if (!value) {
+        const [docs, hist] = await Promise.all([
+          supabase.from("documents").select("id", { count: "exact", head: true }).eq("entity_type", "shipment").eq("entity_id", shipmentId),
+          supabase
+            .from("shipment_status_history")
+            .select("from_status")
+            .eq("shipment_id", shipmentId)
+            .eq("status_field", "document_status")
+            .eq("to_status", "verified")
+            .order("changed_at", { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        if (docs.error) throw docs.error;
+        if (hist.error) throw hist.error;
+        next = docs.count ? "submitted" : ((hist.data?.from_status as string | null | undefined) ?? "missing");
+      }
+      const { data, error } = await supabase
+        .from("shipments")
+        .update({ document_status: next })
+        .eq("id", shipmentId)
+        .neq("status", "cancelled")
+        .select("id, document_status, version");
+      if (error) throw error;
+      if (!data?.length) throw new ActionError("Không sửa được: chuyến đã hủy hoặc bạn không có quyền.");
+      return data[0] as { id: string; document_status: string; version: number };
+    },
+    `${input.value ? "Đã tick" : "Đã bỏ tick"} Đủ chứng từ.`,
+  );
+}

@@ -31,6 +31,8 @@ import { ReportLinks } from "@/components/reports/report-links";
 export const metadata: Metadata = { title: "Quản lý chuyến xe" };
 
 const PAGE_SIZE = 100;
+/** Điều kiện lọc nhanh "Chưa đủ chứng từ" (cùng dạng với tìm kiếm nâng cao) */
+const DOC_MISSING = "document_status.neq.verified";
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 /** Tình trạng theo thứ tự quy trình (không có Đã hủy: chuyến hủy không hiện ở Quản lý chuyến) */
 const STATUS_ORDER = SHIPMENT_STATUS.map((s) => s.value).filter((v) => v !== "cancelled");
@@ -82,7 +84,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .order("shipment_code", { ascending: false })
         .range(from, from + PAGE_SIZE - 1);
 
-  const [listRes, sumRes, view, advLabels, carriers, plName] = await Promise.all([
+  const advNoDoc = f.adv.filter((a) => a !== DOC_MISSING);
+  const [listRes, sumRes, view, advLabels, carriers, plName, docRes] = await Promise.all([
     listPromise,
     // Đếm theo trạng thái và cộng tiền trên toàn bộ kết quả lọc (không theo trang)
     f.adv.length || f.pl || f.qIds?.length
@@ -97,6 +100,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     advRefLabels(supabase, f.adv, [...SHIPMENT_ADV_FIELDS, ...custom.adv]),
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
+    // Số chuyến chưa tick Đủ chứng từ trong kết quả lọc
+    applyShipmentFilters(supabase.from("shipment_list").select("id", { count: "exact", head: true }), { ...f, adv: [...advNoDoc, DOC_MISSING] }).neq("status", "cancelled"),
   ]);
   if (listRes.error) throw listRes.error;
   if (sumRes.error) throw sumRes.error;
@@ -219,9 +224,18 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           {SHIPMENT_STATUS.filter((s) => s.value !== "cancelled" && counts[s.value] > 0).map((s) => (
             <TabLink key={s.value} href={href({ tt: s.value, trang: 1 })} active={f.tt === s.value} label={s.label} count={counts[s.value]} tone={TONE_BADGE[s.tone]} />
           ))}
+          <span className="ml-auto" title="Chuyến chưa tick Đủ chứng từ. Bấm để chỉ xem các chuyến này, bấm lần nữa để bỏ lọc.">
+            <TabLink
+              href={href({ adv: f.adv.includes(DOC_MISSING) ? advNoDoc : [...advNoDoc, DOC_MISSING], trang: 1 })}
+              active={f.adv.includes(DOC_MISSING)}
+              label="Chưa đủ chứng từ"
+              count={docRes.count ?? 0}
+              tone="warning"
+            />
+          </span>
           <Link
             href={cancelHref}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
             title="Chuyến đã hủy không hiện ở đây. Tìm và khôi phục ở danh sách Chuyến hủy."
           >
             <Ban className="size-4 text-destructive" /> Chuyến hủy ({cancelledCount})
