@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { StockBinReminderAsync } from "@/components/inventory/stock-bin-reminder";
 import { attachPayAndContainer } from "@/lib/shipment-container";
+import { loadFeeCells } from "@/lib/shipment-fee-cells";
 import Link from "next/link";
 import { Ban, ClipboardPaste, FileSpreadsheet, ReceiptText } from "lucide-react";
 import { redirect } from "next/navigation";
@@ -117,17 +118,19 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const canFillDriver = me.permissions.has("dispatch.update") || (me.permissions.has("drivers.view_sensitive") && me.permissions.has("drivers.update"));
   // Lời/lỗ từng chuyến của trang đang xem (chỉ người có quyền xem chi phí hoặc báo cáo)
   const canSeeProfit = me.permissions.has("expenses.view") || me.permissions.has("reports.view");
-  // Lương chuyến, Số cont, lời/lỗ: ba truy vấn chạy song song (trước đây nối tiếp)
-  const [listRows, profitRes] = await Promise.all([
+  // Lương chuyến, Số cont, lời/lỗ, phí hạ / nâng / cược: các truy vấn chạy song song (trước đây nối tiếp)
+  const [listRows, profitRes, fees] = await Promise.all([
     attachPayAndContainer(supabase, pageRows),
     canSeeProfit && pageRows.length
       ? supabase.from("shipment_profit").select("shipment_id, trip_cost, vehicle_cost, profit").in("shipment_id", pageRows.map((r) => r.id))
       : Promise.resolve({ data: [] }),
+    loadFeeCells(supabase, pageRows.map((r) => r.id)),
   ]);
   const profits = new Map(((profitRes.data ?? []) as { shipment_id: string; trip_cost: number; vehicle_cost: number; profit: number }[]).map((p) => [p.shipment_id, p]));
   const rows = listRows.map((r) => {
     const p = profits.get(r.id);
-    return p ? { ...r, trip_cost: p.trip_cost, vehicle_cost: p.vehicle_cost, profit: p.profit } : r;
+    const row = { ...r, fee_cells: fees.cells.get(r.id) };
+    return p ? { ...row, trip_cost: p.trip_cost, vehicle_cost: p.vehicle_cost, profit: p.profit } : row;
   });
   // Nút chép thông tin tài xế cho các chuyến đang xem (bỏ chuyến hủy, chưa có tài xế)
   const shareIds = rows.filter((r) => r.driver_id && r.status !== "cancelled").map((r) => r.id).slice(0, 500);
@@ -241,7 +244,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
             <Ban className="size-4 text-destructive" /> Chuyến hủy ({cancelledCount})
           </Link>
         </div>
-        <ShipmentGrid rows={rows} canEdit={canEdit} view={view} adv={f.adv} advLabels={advLabels} customDefs={custom.defs} customAdv={custom.adv} canAddField={me.permissions.has("fields.configure")} canSeeProfit={canSeeProfit} canFillDriver={canFillDriver} canSetOrder={me.permissions.has("dispatch.update") || me.permissions.has("dispatch.create")} canAssign={me.permissions.has("dispatch.update")} show3pl={canView3pl} />
+        <ShipmentGrid rows={rows} canEdit={canEdit} view={view} adv={f.adv} advLabels={advLabels} customDefs={custom.defs} customAdv={custom.adv} canAddField={me.permissions.has("fields.configure")} canSeeProfit={canSeeProfit} canFillDriver={canFillDriver} canSetOrder={me.permissions.has("dispatch.update") || me.permissions.has("dispatch.create")} canAssign={me.permissions.has("dispatch.update")} show3pl={canView3pl} feeTypes={fees.types} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
           <span>
             {total === 0 ? "Không có chuyến phù hợp" : `Dòng ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total} chuyến`}

@@ -38,6 +38,8 @@ import { VehicleOrderCell } from "@/components/dispatch/vehicle-order-cell";
 import { ContainerNoCell } from "@/components/dispatch/container-no-cell";
 import { DeliveryDaysCell } from "@/components/dispatch/delivery-days-cell";
 import { DocCompleteCell } from "@/components/dispatch/doc-complete-cell";
+import { FeeCellInput } from "@/components/dispatch/fee-cell";
+import { FEE_KINDS, type FeeKind, type FeeKindTypes } from "@/lib/shipment-fee-cells";
 import { FeeFlagCell } from "@/components/dispatch/fee-flag-cell";
 import { CustomFieldCell, PricingUnitCell, ShipmentDateCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import { VehiclePlateCell } from "@/components/dispatch/vehicle-plate-cell";
@@ -62,8 +64,16 @@ type Col = {
   profit?: boolean;
   /** Cột nhà xe 3PL: chỉ người có quyền xem 3PL */
   only3pl?: boolean;
+  /** Phí hạ / nâng / cược hoặc số hóa đơn của phí đó (nhập ngay trên ô) */
+  fee?: { kind: FeeKind; part: "amount" | "ref" };
   render: (r: ShipmentListRow) => ReactNode;
 };
+
+/** Phí hạ, Số hóa đơn hạ, Phí nâng, Số hóa đơn nâng, Phí cược, Số hóa đơn cược */
+const FEE_COLS: Col[] = FEE_KINDS.flatMap(({ kind, label, short }): Col[] => [
+  { key: `fee_${kind}`, label, width: 115, align: "right", fee: { kind, part: "amount" }, render: (r) => (r.fee_cells?.[kind]?.amount ? formatVND(r.fee_cells[kind].amount) : "") },
+  { key: `feeref_${kind}`, label: `Số hóa đơn ${short}`, width: 130, fee: { kind, part: "ref" }, render: (r) => r.fee_cells?.[kind]?.ref ?? "" },
+]);
 
 const COLS: Col[] = [
   { key: "pickup_at", label: "Ngày nhận", width: 110, render: (r) => formatDate(r.pickup_at) },
@@ -168,6 +178,7 @@ const COLS: Col[] = [
     render: (r) => <b title="Đơn giá × SL × (1 + % dầu) + phụ phí + phụ thu vé, hạ xa + BOT, neo">{formatVND(r.transport_fee ?? Number(r.freight_amount) + Number(r.surcharge_amount) + Number(r.fuel_support_amount))}</b>,
   },
   { key: "pass_through_fee", label: "Phí chi hộ", width: 115, align: "right", render: (r) => formatVND(r.pass_through_fee ?? 0) },
+  ...FEE_COLS,
   { key: "declaration_fee", label: "Phí tờ khai", width: 110, align: "right", render: (r) => formatVND(r.declaration_fee ?? 0) },
   { key: "loading_fee", label: "Phí bốc xếp", width: 110, align: "right", render: (r) => formatVND(r.loading_fee ?? 0) },
   { key: "extra_fee_amount", label: "Phí khác (tính doanh thu)", width: 130, align: "right", defaultHidden: true, render: (r) => formatVND(r.extra_fee_amount) },
@@ -246,6 +257,14 @@ function withDocColumn(order: string[]): string[] {
   return [...order.slice(0, i + 1), "doc_complete", ...order.slice(i + 1)];
 }
 
+/** Cấu hình cột đã lưu từ trước khi có các cột phí hạ / nâng / cược: chèn ngay sau Phí chi hộ thay vì nằm cuối bảng */
+function withFeeColumns(order: string[]): string[] {
+  const add = FEE_COLS.map((c) => c.key).filter((k) => !order.includes(k));
+  const i = order.indexOf("pass_through_fee");
+  if (!order.length || !add.length || i < 0) return order;
+  return [...order.slice(0, i + 1), ...add, ...order.slice(i + 1)];
+}
+
 /** Tuyến đường kèm dòng "Hạ hàng: ..." khi có trường bổ sung "Điểm hạ hàng" */
 function routeWithDropOff(r: ShipmentListRow, d: FieldDef) {
   const route = r.route_label ?? `${r.pickup_name ?? ""} → ${r.delivery_name ?? ""}`;
@@ -276,6 +295,7 @@ export function ShipmentGrid({
   canSetOrder = false,
   canAssign = false,
   show3pl = false,
+  feeTypes,
 }: {
   rows: ShipmentListRow[];
   canEdit: boolean;
@@ -295,6 +315,8 @@ export function ShipmentGrid({
   canAssign?: boolean;
   /** Hiện cột Nhà xe 3PL */
   show3pl?: boolean;
+  /** Loại phí dùng khi nhập phí hạ / nâng / cược mới */
+  feeTypes: FeeKindTypes;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -311,16 +333,16 @@ export function ShipmentGrid({
   const [visibility, setVisibility] = useState<VisibilityState>(() =>
     Object.fromEntries((view?.hidden ?? COLS.filter((c) => c.defaultHidden).map((c) => c.key)).map((k) => [k, false])),
   );
-  const [order, setOrder] = useState<ColumnOrderState>(() => withDocColumn(view?.order ?? []));
+  const [order, setOrder] = useState<ColumnOrderState>(() => withFeeColumns(withDocColumn(view?.order ?? [])));
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? DEFAULT_PINNED }));
   const [rowHeight, setRowHeight] = useState<number | null>(view?.rowHeight ?? null);
   const [dragCol, setDragCol] = useState<string | null>(null);
-  // Tick Đủ chứng từ: dòng đổi ngay, bảng và số đếm tải lại sau lần tick cuối (tick liên tiếp nhiều chuyến không phải chờ)
+  // Tick Đủ chứng từ, nhập phí hạ / nâng / cược: dòng đổi ngay, bảng và số tổng tải lại sau lần lưu cuối (làm liên tiếp nhiều chuyến không phải chờ)
   const docTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => void (docTimer.current && clearTimeout(docTimer.current)), []);
   const docSaved = useCallback(
-    (nr: Pick<ShipmentListRow, "id" | "document_status" | "version">) => {
+    (nr: Pick<ShipmentListRow, "id" | "document_status" | "version"> & Partial<ShipmentListRow>) => {
       setRows((rs) => rs.map((x) => (x.id === nr.id ? { ...x, ...nr } : x)));
       if (docTimer.current) clearTimeout(docTimer.current);
       docTimer.current = setTimeout(() => router.refresh(), 1500);
@@ -377,6 +399,7 @@ export function ShipmentGrid({
               if (c.key === "requires_pass_through" || c.key === "requires_loading")
                 return <FeeFlagCell r={r} flag={c.key === "requires_loading" ? "loading" : "pass_through"} editable={canEdit} />;
               if (c.key === "doc_complete") return <DocCompleteCell r={r} editable={canEdit} onSaved={docSaved} />;
+              if (c.fee) return <FeeCellInput r={r} kind={c.fee.kind} part={c.fee.part} label={c.label.toLowerCase()} types={feeTypes} editable={canEdit} onSaved={docSaved} />;
               // Sửa nhanh số cont, số xe (chọn trong danh mục xe) ngay trên bảng
               if (c.key === "container_no") return <ContainerNoCell r={r} editable={canEdit} />;
               if (c.key === "plate_number") return <VehiclePlateCell r={r} editable={canAssign} empty="" className="-ml-1" />;
@@ -448,12 +471,14 @@ export function ShipmentGrid({
             if (SAME_COLS.has(c.key) && distinctValues(rowMembers(g), (m) => m[c.key as keyof ShipmentListRow]).length <= 1) return c.render(g);
             // Một xe một lượt: số cont, thứ tự xe, số ngày giao chung cả nhóm; cước theo mã chuyến: một đơn giá (chuyến đầu)
             if (GROUP_ONE_COLS.has(c.key) || (PRICE_COLS.has(c.key) && tripPriced(g))) return cellOf(groupHead(g));
-            if (c.edit || c.def || PER_TRIP_COLS.has(c.key) || SAME_COLS.has(c.key)) return <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
+            // Phí hạ / nâng / cược tính theo mã chuyến: chỉ chuyến đầu có phí (hoặc chưa có) thì hiện 1 ô, còn lại từng chuyến
+            if (c.fee && !rowMembers(g).slice(1).some((m) => m.fee_cells?.[c.fee!.kind])) return cellOf(groupHead(g));
+            if (c.fee || c.edit || c.def || PER_TRIP_COLS.has(c.key) || SAME_COLS.has(c.key)) return <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
             return c.render(g);
           },
         };
       }),
-    [canEdit, allCols, canFillDriver, canSetOrder, canAssign, candidates, docSaved],
+    [canEdit, allCols, canFillDriver, canSetOrder, canAssign, candidates, docSaved, feeTypes],
   );
 
   // eslint-disable-next-line react-hooks/incompatible-library

@@ -12,6 +12,8 @@ import { computeFormula } from "@/lib/formula";
 import { formulaVars } from "@/lib/entities/definitions";
 import { applyShipmentFilters, parseShipmentFilters, shipmentCustomFields, shipmentIdsByContainer } from "@/lib/shipments-query";
 import type { ShipmentListRow } from "@/lib/shipments";
+import { FEE_KINDS, loadFeeCells } from "@/lib/shipment-fee-cells";
+import { saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
 
 /** Các trường được sửa nhanh trên bảng; mọi thay đổi được ghi nhật ký hệ thống (trigger audit) */
 const EDITABLE = {
@@ -59,6 +61,33 @@ export async function updateShipmentField(
   }, "Đã lưu.");
 }
 
+const feeCellSchema = z.object({
+  shipmentId: z.uuid(),
+  code: z.string().max(200),
+  typeId: z.uuid(),
+  part: z.enum(["amount", "ref"]),
+  value: z.union([z.number().min(0, "Số tiền không được âm"), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
+});
+
+/** Ghi phí hạ / nâng / cược hoặc số hóa đơn của phí từ bảng Quản lý chuyến (dùng chung cách ghi với Nhập doanh thu và chi phí) */
+export async function saveShipmentFeeCell(input: z.input<typeof feeCellSchema>): Promise<ActionResult<ShipmentListRow>> {
+  return runAction(async () => {
+    await requirePermission("shipments.update", "dispatch.update");
+    const p = feeCellSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ.");
+    const d = p.data;
+    const res = await saveRevenueCost([{ shipmentId: d.shipmentId, code: d.code, field: d.part === "ref" ? `feeref:${d.typeId}` : `fee:${d.typeId}`, value: d.value }], { rows: true });
+    if (!res.ok) throw new ActionError(res.error);
+    const bad = res.data?.results.find((x) => !x.ok);
+    if (bad) throw new ActionError(bad.error ?? "Không lưu được.");
+    // Trả dòng đã tính lại (chi hộ, khách phải trả, phiên bản) để bảng cập nhật ngay
+    const supabase = await createClient();
+    const [rowRes, fees] = await Promise.all([supabase.from("shipment_list").select("*").eq("id", d.shipmentId).single(), loadFeeCells(supabase, [d.shipmentId])]);
+    if (rowRes.error) throw rowRes.error;
+    return { ...(rowRes.data as ShipmentListRow), fee_cells: fees.cells.get(d.shipmentId) };
+  }, "Đã lưu.");
+}
+
 export type FileResult = { filename: string; base64: string; count: number; truncated: boolean };
 
 const EXPORT_LIMIT = 5000;
@@ -83,6 +112,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
     if (error) throw error;
     const all = (data ?? []) as ShipmentListRow[];
     const rows = all.slice(0, EXPORT_LIMIT);
+    const fees = await loadFeeCells(supabase, rows.map((r) => r.id));
 
     const wb = new ExcelJS.Workbook();
     wb.creator = "GHA-TMS";
@@ -114,6 +144,10 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       { header: "Hỗ trợ dầu", key: "fuel_support_amount", width: 14, style: { numFmt: money } },
       { header: "Phí vận chuyển", key: "transport_fee", width: 15, style: { numFmt: money } },
       { header: "Phí chi hộ", key: "pass_through_fee", width: 13, style: { numFmt: money } },
+      ...FEE_KINDS.flatMap((k) => [
+        { header: k.label, key: `fee_${k.kind}`, width: 13, style: { numFmt: money } },
+        { header: `Số hóa đơn ${k.short}`, key: `feeref_${k.kind}`, width: 18, style: { numFmt: "@" } },
+      ]),
       { header: "Phí tờ khai", key: "declaration_fee", width: 13, style: { numFmt: money } },
       { header: "Phí bốc xếp", key: "loading_fee", width: 13, style: { numFmt: money } },
       { header: "Doanh thu", key: "total_revenue", width: 15, style: { numFmt: money } },
@@ -128,6 +162,15 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       ws.addRow({
         ...r,
         ...Object.fromEntries(custom.defs.map((d) => [`cf_${d.key}`, formatValue(d, d.type === "formula" ? computeFormula(d.formula, formulaVars("shipments", r as unknown as Record<string, unknown>, r.custom_fields)) : r.custom_fields?.[d.key])])),
+        ...Object.fromEntries(
+          FEE_KINDS.flatMap(({ kind }) => {
+            const c = fees.cells.get(r.id)?.[kind];
+            return [
+              [`fee_${kind}`, c?.amount || null],
+              [`feeref_${kind}`, c?.ref || null],
+            ];
+          }),
+        ),
         pickup_at: formatDate(r.pickup_at),
         expected_delivery_at: r.expected_delivery_at ? formatDate(r.expected_delivery_at) : "",
         quantity: Number(r.quantity),
