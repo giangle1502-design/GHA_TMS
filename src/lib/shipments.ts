@@ -1,4 +1,5 @@
 import type { AdvField } from "@/lib/advanced-filter";
+import type { FeeCells } from "@/lib/shipment-fee-cells";
 import { DOCUMENT_STATUS, PRICING_UNITS, SETTLEMENT_STATUS, SHIPMENT_STATUS, TRIP_APPROVAL_STATUS } from "@/lib/status";
 
 /** Một dòng của view public.shipment_list */
@@ -69,6 +70,8 @@ export type ShipmentListRow = {
   declaration_fee?: number;
   loading_fee?: number;
   other_fee?: number;
+  /** Phí hạ / nâng / cược và số hóa đơn từng phí (gắn thêm ở Quản lý chuyến) */
+  fee_cells?: FeeCells;
   /** Lập kế hoạch (0045): tuyến đường "Điểm nhận → Điểm giao", thứ tự chuyến, hạ rỗng, kế hoạch gốc, SĐT */
   route_label?: string | null;
   trip_order?: number | null;
