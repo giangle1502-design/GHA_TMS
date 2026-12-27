@@ -9,6 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 import { isUuid } from "@/lib/entities/record";
 import { formatDate, formatDateTime, formatVND } from "@/lib/format";
 import type { ShipmentListRow } from "@/lib/shipments";
+import { attachPayAndContainer } from "@/lib/shipment-container";
 import { PageHeader } from "@/components/layout/page-header";
 import { ClosePageButton } from "@/components/layout/close-page-button";
 import { returnLabel, safeReturnTo, withReturnTo } from "@/lib/return-to";
@@ -70,7 +71,8 @@ async function PageInner({ params, searchParams }: PageProps) {
   if (shipRes.error) throw shipRes.error;
   const order = orderRes.data as unknown as Order | null;
   if (!order) notFound();
-  const rows = (shipRes.data ?? []) as ShipmentListRow[];
+  // Số cont, tick "Có chi hộ" / "Có bốc xếp", lương chuyến không có trong view shipment_list: phải gắn thêm như trang Điều phối
+  const rows = await attachPayAndContainer(supabase, (shipRes.data ?? []) as ShipmentListRow[]);
   const { data: names } = order.dispatcher_id ? await supabase.rpc("user_display_names", { p_ids: [order.dispatcher_id] }) : { data: null };
   const creator = (names as { display_name: string }[] | null)?.[0]?.display_name;
   const [extras, view] = await Promise.all([dispatchExtraColumns(supabase, me.permissions, rows), loadTableView(supabase, "order_shipments", me.id)]);
