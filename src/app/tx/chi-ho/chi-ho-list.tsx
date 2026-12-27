@@ -9,6 +9,7 @@ import { chiHoListMatch, chiHoListState, type ChiHoListItem, type ChiHoListState
 import type { DriverAppSettings } from "@/lib/driver-link/settings";
 import { AddExpenseButton, AddSheetButton, type ExpenseCategory } from "../expense-forms";
 import { ContainerCard, type ContainerInfo } from "../container-card";
+import { LiftFeeCard } from "./lift-fee-card";
 
 export type ChiHoRow = ChiHoListItem & {
   status: string;
@@ -39,7 +40,7 @@ export function ChiHoList({ rows, categories, settings, ptCategories }: { rows: 
   const [filter, setFilter] = useState<Filter>("missing");
   const [open, setOpen] = useState<string | null>(null);
   const sheetMode = settings.expense_sheet_photo;
-  const withState = useMemo(() => rows.map((r) => ({ r, st: chiHoListState(r, sheetMode) })), [rows, sheetMode]);
+  const withState = useMemo(() => rows.map((r) => ({ r, st: chiHoListState(r, sheetMode || !!r.outsourced) })), [rows, sheetMode]);
   const counts = {
     missing: withState.filter((x) => x.st !== "entered").length,
     entered: withState.filter((x) => x.st === "entered").length,
@@ -114,14 +115,21 @@ export function ChiHoList({ rows, categories, settings, ptCategories }: { rows: 
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     <Badge variant={s.variant}>{s.label}</Badge>
                     {driverAmt > 0 ? <Badge variant="secondary">Tài xế nhập {formatVND(driverAmt)}</Badge> : null}
-                    {officeAmt > 0 ? <Badge variant="secondary">Văn phòng ghi {formatVND(officeAmt)}</Badge> : null}
+                    {officeAmt > 0 ? <Badge variant="secondary">{r.outsourced ? "Đã ghi" : "Văn phòng ghi"} {formatVND(officeAmt)}</Badge> : null}
                   </div>
                 </div>
                 <ChevronDown className={`mt-1 size-5 shrink-0 text-muted-foreground transition-transform ${isOpen ? "rotate-180" : ""}`} />
               </button>
               {isOpen ? (
                 <div className="border-t px-4 pb-4">
-                  {sheetMode ? (
+                  {r.outsourced ? (
+                    <>
+                      <LiftFeeCard key={`${r.lift_amount}-${r.lift_ref}`} shipmentId={r.shipment_id} code={r.shipment_code} amount={r.lift_amount ?? null} invoice={r.lift_ref ?? null} locked={!!r.locked} />
+                      {settings.photos_enabled ? (
+                        <AddSheetButton shipmentId={r.shipment_id} code={r.shipment_code} chiHo={{ required: true, categoryIds: ptCategories, otherCodes: [] }} />
+                      ) : null}
+                    </>
+                  ) : sheetMode ? (
                     <AddSheetButton shipmentId={r.shipment_id} code={r.shipment_code} chiHo={{ required: true, categoryIds: ptCategories, otherCodes: [] }} />
                   ) : (
                     <AddExpenseButton

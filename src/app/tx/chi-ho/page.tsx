@@ -27,7 +27,7 @@ export default async function DriverChiHo() {
   const categories = ((fin.data as { categories?: ExpenseCategory[] } | null)?.categories ?? []) as ExpenseCategory[];
   const ptCategories = ((ptRes.data ?? null) as { categories?: string[] } | null)?.categories ?? [];
   const rows = (listRes.data ?? []) as ChiHoRow[];
-  const missing = listRes.error ? null : rows.filter((x) => chiHoListState(x, settings.expense_sheet_photo) !== "entered").length;
+  const missing = listRes.error ? null : rows.filter((x) => chiHoListState(x, settings.expense_sheet_photo || !!x.outsourced) !== "entered").length;
 
   return (
     <div className="space-y-4">

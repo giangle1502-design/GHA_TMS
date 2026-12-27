@@ -165,10 +165,13 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   const chiHoFor = (t: Trip): ChiHo | null =>
     pt ? { required: !!t.pass_through, categoryIds: ptCategories, otherCodes: trips.filter((o) => o.pass_through && o.shipment_id !== t.shipment_id).map((o) => o.shipment_code) } : null;
   // Chuyến có chi hộ đã xong mà tài xế chưa nhập phí chi hộ: nhắc ở đầu trang, ghi rõ mã chuyến
-  const ptMissing = trips.filter((t) => t.pass_through && !t.outsourced && t.status === "driver_completed" && !chiHoEntered(t));
+  // Xe 3PL: phí ghi thẳng vào chi hộ của chuyến nên xem theo danh sách tab Chi hộ (9066)
+  const ptList = (ptListRes.data ?? []) as ChiHoListItem[];
+  const missing3pl = new Set(ptList.filter((x) => x.outsourced && chiHoListState(x, true) === "missing").map((x) => x.shipment_id));
+  const ptMissing = trips.filter((t) => t.pass_through && t.status === "driver_completed" && (t.outsourced ? missing3pl.has(t.shipment_id) : !chiHoEntered(t)));
   const settings = parseDriverAppSettings(cfg.data);
   // Số chuyến có chi hộ chưa nhập phí, hiện trên tab "Chi hộ" (CSDL chưa nâng cấp 9064 thì không hiện số)
-  const chiHoCount = ptListRes.error ? null : ((ptListRes.data ?? []) as ChiHoListItem[]).filter((x) => chiHoListState(x, settings.expense_sheet_photo) !== "entered").length;
+  const chiHoCount = ptListRes.error ? null : ptList.filter((x) => chiHoListState(x, settings.expense_sheet_photo || !!x.outsourced) !== "entered").length;
   const categories = ((fin.data as { categories?: ExpenseCategory[] } | null)?.categories ?? []) as ExpenseCategory[];
 
   // Tài xế chỉ thấy MỘT chuyến; xong chuyến bấm "Tìm chuyến khác" mới thấy chuyến tiếp theo
@@ -239,7 +242,7 @@ function chiHoEntered(t: Trip): boolean {
 /** Cảnh báo nổi bật trên thẻ chuyến có tick "Có chi hộ" (cả đơn ghép chung xe) */
 function ChiHoBanner({ t, group }: { t: Trip; group: Trip[] }) {
   const codes = [t, ...group].filter((x) => x.pass_through).map((x) => x.shipment_code);
-  if (!codes.length || t.outsourced) return null;
+  if (!codes.length) return null;
   const mine = !!t.pass_through;
   const entered = Number(t.pass_through_entered ?? 0);
   return (
@@ -250,13 +253,23 @@ function ChiHoBanner({ t, group }: { t: Trip; group: Trip[] }) {
         {mine ? (
           <div>
             Phí nâng, hạ, cược cont… của chuyến này nhập vào đúng mã <b className="font-mono">{t.shipment_code}</b>, không nhập sang chuyến khác.
+            {t.outsourced ? (
+              <>
+                {" "}
+                Hoàn thành chuyến xong, bấm tab{" "}
+                <Link href="/tx/chi-ho" className="font-semibold text-primary underline">
+                  Chi hộ
+                </Link>{" "}
+                ở đầu màn hình để nhập.
+              </>
+            ) : null}
           </div>
         ) : (
           <div>
             Phí chi hộ thuộc mã <b className="font-mono">{codes.join(", ")}</b> (đơn ghép chung xe): nhập ở thẻ chuyến mã đó, không nhập vào {t.shipment_code}.
           </div>
         )}
-        {mine && t.completed_at ? (
+        {mine && t.completed_at && !t.outsourced ? (
           <div data-chi-ho-state className="mt-1 font-semibold">
             {entered > 0 ? `Đã nhập chi hộ: ${formatVND(entered)}` : chiHoEntered(t) ? "Đã nhập phí hạ rỗng / cược cont" : "Chưa nhập phí chi hộ"}
           </div>
@@ -337,7 +350,7 @@ function TripCard({ t, categories, settings, group = [], chiHo = null }: { t: Tr
         </div>
         <div className="flex flex-col items-end gap-1">
           <Badge variant={st.variant}>{st.label}</Badge>
-          {t.pass_through && !t.outsourced ? (
+          {t.pass_through ? (
             <Badge data-chi-ho-badge variant="warning" className="border-amber-500 font-bold">
               Có chi hộ
             </Badge>
@@ -438,7 +451,7 @@ function TripCard({ t, categories, settings, group = [], chiHo = null }: { t: Tr
             {settings.photos_enabled || Number(t.photo_count) > 0 ? ` · ${t.photo_count} ảnh` : ""}
           </p>
           {t.outsourced ? (
-            <p className="mt-2 text-center text-sm text-muted-foreground">Xe thuê ngoài 3PL: không nhập chi phí tài xế</p>
+            <p className="mt-2 text-center text-sm text-muted-foreground">Xe thuê ngoài 3PL: không nhập chi phí tài xế{t.pass_through ? ", chỉ nhập phí chi hộ ở tab Chi hộ" : ""}</p>
           ) : !settings.expense_enabled && Number(t.expense_count) === 0 ? null : (
             <p data-expense-summary className="mt-2 flex items-center justify-center gap-1.5 text-sm">
               <Receipt className="size-4 text-muted-foreground" />

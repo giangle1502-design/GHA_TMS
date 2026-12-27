@@ -24,6 +24,13 @@ export type ChiHoListItem = {
   office_amount: number | string | null;
   sheet_count: number | string | null;
   container: { empty_amount: number | string | null; deposit_amount: number | string | null } | null;
+  /** Chuyến chạy xe thuê ngoài 3PL (9066): phí ghi vào chi hộ của chuyến, không phải chi phí tài xế */
+  outsourced?: boolean;
+  /** Phí nâng đang ghi trên chuyến (9066) */
+  lift_amount?: number | string | null;
+  lift_ref?: string | null;
+  /** Đã lập công nợ: không sửa phí được (9066) */
+  locked?: boolean;
 };
 
 export type ChiHoListState = "missing" | "sheet" | "entered";
