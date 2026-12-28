@@ -36,6 +36,8 @@ import { updateShipmentField, type EditableField } from "./actions";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
 import { VehicleOrderCell } from "@/components/dispatch/vehicle-order-cell";
 import { ContainerNoCell } from "@/components/dispatch/container-no-cell";
+import { ContainerOrderCell } from "@/components/dispatch/container-order-cell";
+import { withContainerOrderColumn } from "@/lib/container-order";
 import { DeliveryDaysCell } from "@/components/dispatch/delivery-days-cell";
 import { DocCompleteCell } from "@/components/dispatch/doc-complete-cell";
 import { FeeCellInput } from "@/components/dispatch/fee-cell";
@@ -147,6 +149,8 @@ const COLS: Col[] = [
   { key: "plan_code", label: "Kế hoạch", width: 100, defaultHidden: true, render: (r) => r.plan_code },
   { key: "vehicle_type_name", label: "Loại xe", width: 120, render: (r) => r.vehicle_type_name },
   { key: "container_no", label: "Số cont", width: 120, render: (r) => r.container_no },
+  // Dán "mã lệnh + số cont": lưu lệnh, số cont sai thì sửa theo (ô vẽ ở cellOf)
+  { key: "container_order_no", label: "Lệnh lấy cont", width: 170, render: (r) => r.container_order_no },
   { key: "plate_number", label: "Biển số", width: 110, render: (r) => r.plate_number },
   {
     key: "carrier_name",
@@ -233,7 +237,7 @@ const DEFAULT_PINNED = ["pickup_at", "shipment_code"];
 /** Ô của dòng gộp hiện riêng từng chuyến (sửa nhanh được, hoặc là số riêng của chuyến) */
 const PER_TRIP_COLS = new Set(["unit_price", "pricing_unit", "quantity", "fuel_support_rate", "driver_pay", "notes", "doc_complete"]);
 /** Dòng gộp: một giá trị cho cả nhóm (một xe, một lượt) */
-const GROUP_ONE_COLS = new Set(["trip_order", "container_no", "delivery_days"]);
+const GROUP_ONE_COLS = new Set(["trip_order", "container_no", "container_order_no", "delivery_days"]);
 /** Dòng gộp tính cước theo mã chuyến: một đơn giá (chuyến đầu) */
 const PRICE_COLS = new Set(["unit_price", "pricing_unit", "quantity", "fuel_support_rate", "surcharge_amount"]);
 /** Ô của dòng gộp: các chuyến cùng giá trị thì hiện 1 lần, khác nhau thì từng chuyến */
@@ -333,7 +337,7 @@ export function ShipmentGrid({
   const [visibility, setVisibility] = useState<VisibilityState>(() =>
     Object.fromEntries((view?.hidden ?? COLS.filter((c) => c.defaultHidden).map((c) => c.key)).map((k) => [k, false])),
   );
-  const [order, setOrder] = useState<ColumnOrderState>(() => withFeeColumns(withDocColumn(view?.order ?? [])));
+  const [order, setOrder] = useState<ColumnOrderState>(() => withContainerOrderColumn(withFeeColumns(withDocColumn(view?.order ?? []))));
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? DEFAULT_PINNED }));
   const [rowHeight, setRowHeight] = useState<number | null>(view?.rowHeight ?? null);
@@ -402,6 +406,7 @@ export function ShipmentGrid({
               if (c.fee) return <FeeCellInput r={r} kind={c.fee.kind} part={c.fee.part} label={c.label.toLowerCase()} types={feeTypes} editable={canEdit} onSaved={docSaved} />;
               // Sửa nhanh số cont, số xe (chọn trong danh mục xe) ngay trên bảng
               if (c.key === "container_no") return <ContainerNoCell r={r} editable={canEdit} />;
+              if (c.key === "container_order_no") return <ContainerOrderCell r={r} editable={canEdit} />;
               if (c.key === "plate_number") return <VehiclePlateCell r={r} editable={canAssign} empty="" className="-ml-1" />;
               // Sửa nhanh ngày, điểm, loại xe, tài xế, ĐVT, số ngày giao, trường bổ sung ngay trên bảng
               if (c.key === "pickup_at" || c.key === "expected_delivery_at") return <ShipmentDateCell r={r} field={c.key} display={c.render(r)} editable={canEdit} />;

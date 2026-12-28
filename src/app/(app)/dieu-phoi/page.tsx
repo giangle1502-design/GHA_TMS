@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { ReportLinks } from "@/components/reports/report-links";
 import { TripApprovalButtons } from "@/components/dispatch/trip-approval";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
+import { ContainerOrderButton } from "@/components/dispatch/container-order-button";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
 import { DayPlanButton } from "@/components/dispatch/day-plan-button";
@@ -130,7 +131,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     (r) =>
       (!f.kh || r.customer_id === f.kh) &&
       (!f.pl || (f.pl === "3pl" ? Boolean(r.carrier_supplier_id) : f.pl === "noi-bo" ? !r.carrier_supplier_id : r.carrier_supplier_id === f.pl)) &&
-      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes, r.container_no].some((v) => v?.toLowerCase().includes(term))),
+      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes, r.container_no, r.container_order_no].some((v) => v?.toLowerCase().includes(term))),
   );
   // Chuyến đã giao (chờ quyết toán, đã đóng) không còn việc điều phối: ẩn khỏi danh sách mặc định, xem ở tab trạng thái
   const DONE = ["driver_completed", "closed"];
@@ -219,6 +220,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
             {!xem ? (
               <DriverInfoButton variant="outline" shipmentIds={shareIds} label={`Thông tin tài xế (${shareIds.length} chuyến)`} canFill={canFillDriver} />
             ) : null}
+            {!xem && (me.permissions.has("dispatch.update") || me.permissions.has("shipments.update")) ? <ContainerOrderButton /> : null}
             {!xem ? <DeliveryNoteButton ids={noteIds} /> : null}
             {!xem && yardIds.length ? <DeliveryNoteButton confirm ids={yardIds} /> : null}
             {canCreate ? (

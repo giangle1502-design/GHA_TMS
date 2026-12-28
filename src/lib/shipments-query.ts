@@ -135,17 +135,22 @@ export async function advRefLabels(supabase: SupabaseClient, adv: string[], all:
   return Object.assign({}, ...Object.values(labels)) as Record<string, string>;
 }
 
-/** Id chuyến có Số cont (shipments.container_no) chứa từ khóa, trong khoảng ngày nhận hàng; để ô Tìm kiếm tìm được theo số cont */
+/** Id chuyến có Số cont (shipments.container_no) hoặc Lệnh lấy cont chứa từ khóa, trong khoảng ngày nhận hàng; để ô Tìm kiếm tìm được theo số cont */
 export async function shipmentIdsByContainer(supabase: SupabaseClient, f: ShipmentFilters): Promise<string[]> {
   const term = f.q.replace(/[\s\-._/]/g, "");
   if (f.q.length < 3) return [];
-  const { data, error } = await supabase
-    .from("shipments")
-    .select("id")
-    .gte("pickup_at", startOfDayVN(f.tu))
-    .lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)))
-    .or([...new Set([f.q, term])].filter(Boolean).map((t) => `container_no.ilike.*${t}*`).join(","))
-    .limit(300);
+  const terms = [...new Set([f.q, term])].filter(Boolean);
+  const read = (cols: string[]) =>
+    supabase
+      .from("shipments")
+      .select("id")
+      .gte("pickup_at", startOfDayVN(f.tu))
+      .lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)))
+      .or(cols.flatMap((c) => terms.map((t) => `${c}.ilike.*${t}*`)).join(","))
+      .limit(300);
+  let { data, error } = await read(["container_no", "container_order_no"]);
+  // CSDL chưa chạy SQL 9069 (chưa có cột lệnh): chỉ tìm theo số cont
+  if (error) ({ data, error } = await read(["container_no"]));
   if (error) return [];
   return (data ?? []).map((r: { id: string }) => r.id);
 }
