@@ -7,6 +7,7 @@ import { entityAccess } from "./access";
 import { effectiveFields, isUuid, rowLabel, splitCustom, validateRecord } from "./record";
 import { loadCustomFields, loadRecord, sanitizeSearch, visibleCustomRows } from "./server";
 import { assertActiveRefs } from "./active-check";
+import { REF_LIST_MAX, REF_LISTS, refListColumns, type RefList, type RefOption } from "./ref-list";
 import type { EntityDef, TableViewConfig } from "./types";
 
 function entityOr404(key: string): EntityDef {
@@ -143,8 +144,64 @@ export async function deleteRecord(entityKey: string, id: string, revalidate?: s
   }, "Đã xóa.");
 }
 
-/** group: nhóm hiển thị trong danh sách chọn (VD "Điểm giao của khách" đứng đầu) */
-export type RefOption = { value: string; label: string; group?: string };
+export type { RefOption };
+
+/** Điều kiện cố định của ô chọn: lọc theo where, chỉ mục đang dùng, xe nội bộ / 3PL... (dùng chung cho tìm kiếm và danh sách lưu tạm) */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function applyRefScope(query: any, entity: EntityDef, where: Record<string, string>) {
+  let q = query;
+  for (const [k, v] of Object.entries(where ?? {})) {
+    const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
+    if (!f || typeof v !== "string" || !v) continue;
+    if (f.type === "reference" && !isUuid(v)) continue;
+    q = q.eq(k, v);
+  }
+  for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
+  for (const [k, v] of Object.entries(entity.refExclude ?? {})) q = q.neq(k, v);
+  for (const c of entity.refNull ?? []) q = q.is(c, null);
+  if (entity.activeFilter) q = q.eq(entity.activeFilter.col, entity.activeFilter.value);
+  return q;
+}
+
+/**
+ * Danh sách đầy đủ của một danh mục ít đổi để lưu tạm trên trình duyệt (qua RLS của người dùng).
+ * Trình duyệt gửi phiên bản đang giữ (số dòng + lần sửa cuối); chưa ai thêm / sửa / xóa thì chỉ trả về "same".
+ */
+export async function syncReferences(
+  refKey: string,
+  where: Record<string, string> = {},
+  known: string | null = null,
+): Promise<ActionResult<{ same: true } | { tooMany: true } | { list: RefList }>> {
+  return runAction(async () => {
+    const entity = entityOr404(refKey);
+    if (!Object.hasOwn(REF_LISTS, refKey)) throw new ActionError("Danh mục này không lưu tạm.");
+    const me = await requirePermission();
+    const supabase = await createClient();
+    const cols = refListColumns(entity);
+    const scoped = (sel: string, opts?: { count: "exact" }) => {
+      const q = applyRefScope(supabase.from(entity.table).select(sel, opts), entity, where);
+      return entity.refOr ? q.or(entity.refOr) : q;
+    };
+    const head = await scoped("updated_at", { count: "exact" }).order("updated_at", { ascending: false }).limit(1);
+    if (head.error) throw head.error;
+    const count: number = head.count ?? 0;
+    const version = [me.id, cols.join(","), count, head.data?.[0]?.updated_at ?? ""].join("|");
+    if (known === version) return { same: true as const };
+    if (count > REF_LIST_MAX) return { tooMany: true as const };
+    // Supabase trả tối đa 1,000 dòng mỗi lần: đọc các đoạn song song
+    const parts = await Promise.all(
+      Array.from({ length: Math.ceil(count / 1000) }, (_, i) =>
+        scoped(cols.join(",")).order(entity.labelCols[0]).order("id").range(i * 1000, i * 1000 + 999),
+      ),
+    );
+    const rows: (string | null)[][] = [];
+    for (const p of parts) {
+      if (p.error) throw p.error;
+      for (const r of (p.data ?? []) as Record<string, unknown>[]) rows.push(cols.map((c) => (r[c] === null || r[c] === undefined ? null : String(r[c]))));
+    }
+    return { list: { version, rows } };
+  });
+}
 
 /** Tìm bản ghi để chọn trong ô tham chiếu (qua RLS của người dùng) */
 export async function searchReferences(
@@ -166,17 +223,7 @@ export async function searchReferences(
         ? entity.fields.find((x) => x.key === prefer.col && !x.custom && x.type === "reference")
         : undefined;
     const build = () => {
-      let query = supabase.from(entity.table).select(cols);
-      for (const [k, v] of Object.entries(where ?? {})) {
-        const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
-        if (!f || typeof v !== "string" || !v) continue;
-        if (f.type === "reference" && !isUuid(v)) continue;
-        query = query.eq(k, v);
-      }
-      for (const [k, v] of Object.entries(entity.fixed ?? {})) query = query.eq(k, v);
-      for (const [k, v] of Object.entries(entity.refExclude ?? {})) query = query.neq(k, v);
-      for (const c of entity.refNull ?? []) query = query.is(c, null);
-      if (entity.activeFilter) query = query.eq(entity.activeFilter.col, entity.activeFilter.value);
+      let query = applyRefScope(supabase.from(entity.table).select(cols), entity, where);
       const term = sanitizeSearch(q ?? "");
       const searchCols = entity.search.length ? entity.search : entity.labelCols;
       const termOr = term ? searchCols.map((c) => `${c}.ilike.*${term}*`).join(",") : "";
@@ -252,6 +299,24 @@ export async function getEntityMeta(entityKey: string) {
     const { entity, me, access, supabase } = await context(entityKey);
     const customRows = access.view || access.create ? visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions) : [];
     return { customRows, access };
+  });
+}
+
+/** Như getEntityMeta cho nhiều danh mục trong một lần gọi (biểu mẫu có nhiều ô chọn không phải chờ từng ô) */
+export async function getEntityMetas(entityKeys: string[]) {
+  return runAction(async () => {
+    const me = await requirePermission();
+    const supabase = await createClient();
+    const keys = [...new Set(entityKeys)].filter((k) => Object.hasOwn(ENTITIES, k)).slice(0, 50);
+    const metas = await Promise.all(
+      keys.map(async (k) => {
+        const entity = ENTITIES[k];
+        const access = entityAccess(entity, me.permissions);
+        const customRows = access.view || access.create ? visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions) : [];
+        return [k, { customRows, access }] as const;
+      }),
+    );
+    return Object.fromEntries(metas);
   });
 }
 

@@ -5,9 +5,9 @@ import { toast } from "sonner";
 import { Check, ChevronDown, Loader2, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
-import { searchReferences, type RefOption } from "@/lib/entities/actions";
 import { ENTITIES } from "@/lib/entities/definitions";
-import { DELIVERY_PREFER, loadMeta } from "@/components/entities/reference-select";
+import { DELIVERY_PREFER } from "@/components/entities/reference-select";
+import { invalidateRefs, loadMeta, useRefSearch } from "@/components/entities/ref-store";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
@@ -44,9 +44,6 @@ export function useQuickSave(r: ShipmentListRow, label: string) {
   return { pending, save };
 }
 
-/** Kết quả tìm danh mục trong phiên trình duyệt (theo danh mục + từ khóa) */
-const cache = new Map<string, RefOption[]>();
-
 /** Ô chọn từ danh mục (địa điểm, loại xe, tài xế…): bấm để mở ô tìm, chọn là lưu */
 export function RefPickCell({
   refKey,
@@ -78,8 +75,7 @@ export function RefPickCell({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<RefOption[]>([]);
-  const [loading, startLoading] = useTransition();
+  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, prefer });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Nút "+ Thêm mới" (quy tắc của LE: ô chọn nào cũng thêm mới được tại chỗ)
   const entity = ENTITIES[refKey];
@@ -93,13 +89,13 @@ export function RefPickCell({
     meta,
     beforeOpen: () => setOpen(false),
     onEdited: (id, newLabel) => {
-      cache.clear();
+      invalidateRefs(refKey);
       setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
       // Mục đang chọn đổi tên: tải lại bảng để hiện tên mới
       if (id === (value ?? "")) router.refresh();
     },
     onRemoved: (id) => {
-      cache.clear();
+      invalidateRefs(refKey);
       setOptions((xs) => xs.filter((o) => o.value !== id));
       if (id === (value ?? "") && allowClear) onPick("", "");
     },
@@ -107,20 +103,6 @@ export function RefPickCell({
   if (!editable) return <div className="truncate">{display}</div>;
   const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
-  function search(term: string) {
-    const key = `${refKey}|${prefer?.value ?? ""}|${term.trim().toLowerCase()}`;
-    const hit = cache.get(key);
-    if (hit) setOptions(hit);
-    startLoading(async () => {
-      const res = await searchReferences(refKey, term, value ? [value] : [], {}, prefer?.value ? prefer : undefined);
-      if (res.ok) {
-        const data = res.data ?? [];
-        if (cache.size > 300) cache.clear();
-        cache.set(key, data);
-        setOptions(data);
-      }
-    });
-  }
   function pick(id: string, label: string) {
     setOpen(false);
     if (id === (value ?? "")) return;
@@ -133,7 +115,7 @@ export function RefPickCell({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          search(q);
+          search(q, true);
           if (entity && !meta) loadMeta(refKey).then(setMeta);
         }
       }}
@@ -218,7 +200,7 @@ export function RefPickCell({
               : undefined
           }
           onSaved={(res) => {
-            cache.clear();
+            invalidateRefs(refKey);
             pick(res.id, res.label);
           }}
         />

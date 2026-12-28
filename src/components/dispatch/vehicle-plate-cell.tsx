@@ -3,12 +3,12 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Check, ChevronDown, Loader2, Plus } from "lucide-react";
-import { loadMeta } from "@/components/entities/reference-select";
+import { invalidateRefs, loadMeta, useRefSearch } from "@/components/entities/ref-store";
 import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
-import { searchReferences, type RefOption } from "@/lib/entities/actions";
+import type { RefOption } from "@/lib/entities/actions";
 import { changeShipmentVehicle } from "@/app/(app)/dieu-phoi/quick-edit-actions";
 import { carrierPlates, setShipment3plDriver, setShipment3plPlate } from "@/app/(app)/dieu-phoi/actions";
 import { compactUpper } from "@/lib/entities/record";
@@ -17,9 +17,6 @@ import { cn } from "@/lib/utils";
 
 /** Trạng thái còn đổi được xe (giống hộp Phân công) */
 const CHANGEABLE = ["draft", "assigned", "accepted"];
-
-/** Kết quả tìm xe trong phiên trình duyệt (theo từ khóa) */
-const cache = new Map<string, RefOption[]>();
 
 /**
  * Ô "Số xe" trên bảng Điều phối / Quản lý chuyến: bấm để chọn xe trong danh mục xe (chỉ xe nội bộ đang hoạt động),
@@ -43,8 +40,7 @@ export function VehiclePlateCell({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<RefOption[]>([]);
-  const [loading, startLoading] = useTransition();
+  const { options, setOptions, loading, search } = useRefSearch({ refKey: "vehicles_internal", value: r.vehicle_id });
   const [pending, startSave] = useTransition();
   // Số xe vừa chọn: hiện ngay, không chờ tải lại trang
   const [picked, setPicked] = useState<{ base: string | null; plate: string } | null>(null);
@@ -62,12 +58,12 @@ export function VehiclePlateCell({
     meta,
     beforeOpen: () => setOpen(false),
     onEdited: (id, label) => {
-      cache.clear();
+      invalidateRefs("vehicles_internal");
       setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label } : o)));
       if (id === r.vehicle_id) router.refresh();
     },
     onRemoved: (id) => {
-      cache.clear();
+      invalidateRefs("vehicles_internal");
       setOptions((xs) => xs.filter((o) => o.value !== id));
     },
   });
@@ -81,21 +77,6 @@ export function VehiclePlateCell({
     );
   // Chuyến đã chỉ định nhà xe 3PL: gõ số xe 3PL (không chọn trong danh mục xe nội bộ)
   if (r.carrier_supplier_id) return <Plate3plInput r={r} plate={plate} empty={empty} className={className} after={children} onSaved={(p) => setPicked({ base: r.vehicle_id, plate: p })} />;
-
-  function search(term: string) {
-    const key = term.trim().toLowerCase();
-    const hit = cache.get(key);
-    if (hit) setOptions(hit);
-    startLoading(async () => {
-      const res = await searchReferences("vehicles_internal", term, r.vehicle_id ? [r.vehicle_id] : []);
-      if (res.ok) {
-        const data = res.data ?? [];
-        if (cache.size > 200) cache.clear();
-        cache.set(key, data);
-        setOptions(data);
-      }
-    });
-  }
 
   function onQuery(term: string) {
     setQ(term);
@@ -129,7 +110,7 @@ export function VehiclePlateCell({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          search(q);
+          search(q, true);
           if (!meta) loadMeta("vehicles_internal").then(setMeta);
         }
       }}
@@ -203,7 +184,7 @@ export function VehiclePlateCell({
           quick
           initialValues={quickName ? { plate_number: quickName } : undefined}
           onSaved={(res) => {
-            cache.clear();
+            invalidateRefs("vehicles_internal");
             pick({ value: res.id, label: res.label });
           }}
         />

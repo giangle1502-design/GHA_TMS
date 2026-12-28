@@ -5,6 +5,7 @@ import { ENTITIES } from "./definitions";
 import { applyConditions, parseConditions } from "@/lib/advanced-filter";
 import { addDaysYMD, startOfDayVN } from "@/lib/format";
 import { advancedFields, effectiveFields, flattenRow, layoutRow, rowLabel } from "./record";
+import { sanitizeSearch } from "./ref-list";
 import type { CustomFieldRow, EntityDef, FieldDef, SystemFieldSettings, TableViewConfig } from "./types";
 
 export const PAGE_SIZES = [20, 50, 100] as const;
@@ -79,10 +80,7 @@ export async function loadTableView(supabase: SupabaseClient, tableKey: string, 
   return rows.find((r) => r.scope === "user" && r.user_id === userId)?.config ?? rows.find((r) => r.scope === "system")?.config ?? null;
 }
 
-/** Loại bỏ ký tự có nghĩa đặc biệt trong bộ lọc PostgREST */
-export function sanitizeSearch(q: string): string {
-  return q.replace(/[%,()*\\:"']/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
-}
+export { sanitizeSearch };
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
