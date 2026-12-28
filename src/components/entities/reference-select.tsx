@@ -1,34 +1,19 @@
 "use client";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Loader2, Pencil, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ENTITIES } from "@/lib/entities/definitions";
-import { getEntityMeta, searchReferences, type RefOption } from "@/lib/entities/actions";
-import type { CustomFieldRow } from "@/lib/entities/types";
-import type { EntityAccess } from "@/lib/entities/access";
+import { searchReferences, type RefOption } from "@/lib/entities/actions";
+import { invalidateRefs, loadMeta, useRefSearch, type RefMeta } from "./ref-store";
 import { EntityFormDialog } from "./entity-form-dialog";
 import { useRefItemActions } from "./ref-item-actions";
 
 /** Ô Điểm giao: các điểm giao của khách hàng đang chọn đứng đầu danh sách (GHA 9046) */
 export const DELIVERY_PREFER = { col: "customer_id", label: "Điểm giao của khách hàng", otherLabel: "Địa điểm khác" };
 
-type Meta = { customRows: CustomFieldRow[]; access: EntityAccess };
-const metaCache = new Map<string, Promise<Meta | null>>();
-/** Quyền + trường bổ sung của danh mục (để mở hộp Thêm mới), nhớ trong phiên */
-export function loadMeta(refKey: string) {
-  if (!metaCache.has(refKey)) {
-    metaCache.set(
-      refKey,
-      getEntityMeta(refKey).then((r) => (r.ok && r.data ? r.data : null)),
-    );
-  }
-  return metaCache.get(refKey)!;
-}
-
-/** Bộ nhớ tạm kết quả tìm kiếm của các ô chọn (theo danh mục + từ khóa), sống trong phiên trình duyệt */
-const refCache = new Map<string, RefOption[]>();
+export { loadMeta };
 
 /**
  * Hiện đủ nhãn, tự xuống dòng (không cắt "…").
@@ -76,10 +61,9 @@ export function ReferenceSelect({
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<RefOption[]>([]);
+  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, where, prefer });
   const [label, setLabel] = useState(initialLabel ?? "");
-  const [loading, startLoading] = useTransition();
-  const [meta, setMeta] = useState<Meta | null>(null);
+  const [meta, setMeta] = useState<RefMeta | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -105,26 +89,10 @@ export function ReferenceSelect({
     if (entity && !disabled) loadMeta(refKey).then(setMeta);
   }, [entity, disabled, refKey]);
 
-  function search(term: string) {
-    // Hiện ngay kết quả đã tìm trước đó (trong phiên), rồi cập nhật lại từ máy chủ
-    const key = `${refKey}|${JSON.stringify(where ?? {})}|${prefer?.value ?? ""}|${term.trim().toLowerCase()}|${value}`;
-    const hit = refCache.get(key);
-    if (hit) setOptions(hit);
-    startLoading(async () => {
-      const r = await searchReferences(refKey, term, value ? [value] : [], where ?? {}, prefer?.value ? prefer : undefined);
-      if (r.ok) {
-        const data = r.data ?? [];
-        if (refCache.size > 300) refCache.clear();
-        refCache.set(key, data);
-        setOptions(data);
-      }
-    });
-  }
-
   function onOpenChange(next: boolean) {
     setOpen(next);
     if (next) {
-      search(q);
+      search(q, true);
     }
   }
 
@@ -148,7 +116,7 @@ export function ReferenceSelect({
     meta: allowQuickCreate ? meta : null,
     beforeOpen: () => setOpen(false),
     onEdited: (id, newLabel) => {
-      refCache.clear();
+      invalidateRefs(refKey);
       setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
       if (id === value) {
         setLabel(newLabel);
@@ -156,7 +124,7 @@ export function ReferenceSelect({
       }
     },
     onRemoved: (id) => {
-      refCache.clear();
+      invalidateRefs(refKey);
       setOptions((xs) => xs.filter((o) => o.value !== id));
       if (id === value) pick(null);
     },
@@ -285,7 +253,10 @@ export function ReferenceSelect({
               ? { ...(quickDefaults ?? {}), ...(q.trim() ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: q.trim() } : {}) }
               : undefined
           }
-          onSaved={(res) => pick({ value: res.id, label: res.label })}
+          onSaved={(res) => {
+            invalidateRefs(refKey);
+            pick({ value: res.id, label: res.label });
+          }}
         />
       ) : null}
       {itemActs.dialogs}

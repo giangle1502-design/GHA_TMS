@@ -10,6 +10,7 @@ import { MobileNav } from "@/components/layout/mobile-nav";
 import { NavSearch } from "@/components/layout/nav-search";
 import { UserMenu } from "@/components/layout/user-menu";
 import { ChatBadge } from "@/components/chat/chat-badge";
+import { RefOwner } from "@/components/entities/ref-owner";
 import { OptionAddProvider } from "@/components/entities/add-option";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
@@ -39,6 +40,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex min-h-screen">
+      <RefOwner userId={user.id} />
       <aside className="sticky top-0 hidden print:!hidden h-screen w-60 shrink-0 flex-col bg-sidebar text-sidebar-foreground lg:flex">
         <Brand />
         <SidebarNav groups={groups} />

@@ -4,6 +4,7 @@ import { LogOut, UserRound } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { clearRefStore } from "@/components/entities/ref-store";
 import { signOut } from "@/app/auth/actions";
 
 export function UserMenu({ name, email, avatarUrl, roles }: { name: string; email: string; avatarUrl: string | null; roles: string[] }) {
@@ -39,7 +40,8 @@ export function UserMenu({ name, email, avatarUrl, roles }: { name: string; emai
           </Link>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <form action={signOut}>
+        {/* Máy dùng chung: xóa danh mục lưu tạm của người vừa đăng xuất */}
+        <form action={signOut} onSubmit={clearRefStore}>
           <DropdownMenuItem asChild>
             <button type="submit" className="w-full">
               <LogOut /> Đăng xuất
