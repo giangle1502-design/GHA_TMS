@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { saveContainerOrder, type ContainerOrderSaved } from "@/app/(app)/dieu-phoi/container-order-actions";
 import { isValidContainerNo } from "@/lib/container-no";
 import { CONTAINER_ORDER_MAX, parseContainerOrder } from "@/lib/container-order";
+import { ocrContainerOrder, pastedImage } from "@/lib/ocr-container-order";
 import type { ShipmentListRow } from "@/lib/shipments";
 
 /** Báo kết quả lưu lệnh; cần xem lại (đổi số cont, trùng chuyến khác, sai chữ số kiểm tra) thì cảnh báo */
@@ -22,6 +23,7 @@ export function toastContainerOrder(code: string, d: ContainerOrderSaved) {
 
 /**
  * Ô "Lệnh lấy cont": dán "mã lệnh + số cont" (chép từ lệnh, EIR) là lưu ngay mã lệnh, số cont của chuyến khác thì sửa theo.
+ * Dán hình chụp: đọc chữ điền vào ô để kiểm tra rồi Enter mới lưu (mã lệnh đọc từ hình có thể nhầm ký tự).
  * Gõ tay thì Enter hoặc bấm ra ngoài để lưu, Esc để bỏ, để trống = xóa lệnh (không xóa số cont).
  */
 export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editable: boolean }) {
@@ -32,6 +34,7 @@ export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editab
   const [text, setText] = useState("");
   // Dán xong lưu ngay, ô đóng lại phát sinh onBlur: không lưu lần hai
   const done = useRef(false);
+  const [reading, setReading] = useState(false);
   const [pending, start] = useTransition();
   const router = useRouter();
 
@@ -42,8 +45,26 @@ export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editab
       </div>
     );
 
+  async function readImage(file: File) {
+    setReading(true);
+    try {
+      const t = await ocrContainerOrder(file);
+      if (done.current) return;
+      if (!t) return void toast.error("Không đọc được chữ trong hình. Chụp rõ, sát phần lệnh và số cont, hoặc gõ tay.");
+      const p = parseContainerOrder(t);
+      if (p.conts.length > 1) return void toast.error("Hình có nhiều số cont. Mỗi ô chỉ dán lệnh của một chuyến; nhiều lệnh thì dùng nút Lệnh lấy cont ở đầu trang.");
+      setText(t.replace(/\s+/g, " "));
+      if (p.conts.length && isValidContainerNo(p.conts[0])) toast.info("Đã đọc hình. So lại mã lệnh với hình rồi bấm Enter để lưu.");
+      else toast.warning("Đã đọc hình nhưng chưa chắc số cont. Sửa lại cho đúng rồi bấm Enter để lưu.");
+    } catch {
+      toast.error("Không tải được bộ đọc hình. Kiểm tra mạng rồi dán lại, hoặc gõ tay.");
+    } finally {
+      setReading(false);
+    }
+  }
+
   function save(raw: string) {
-    if (done.current) return;
+    if (done.current || reading) return;
     const p = parseContainerOrder(raw);
     if (p.conts.length > 1) return void toast.error("Đoạn dán có nhiều số cont. Mỗi ô chỉ dán lệnh của một chuyến; nhiều lệnh thì dùng nút Lệnh lấy cont ở đầu trang.");
     if ((p.order?.length ?? 0) > CONTAINER_ORDER_MAX) return void toast.error(`Mã lệnh tối đa ${CONTAINER_ORDER_MAX} ký tự.`);
@@ -66,11 +87,18 @@ export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editab
       <input
         autoFocus
         aria-label={`Lệnh lấy cont chuyến ${r.shipment_code}`}
-        value={text}
+        value={reading ? "Đang đọc hình…" : text}
+        readOnly={reading}
         onChange={(e) => setText(e.target.value.toUpperCase())}
         onFocus={(e) => e.currentTarget.select()}
         onBlur={() => save(text)}
         onPaste={(e) => {
+          const image = pastedImage(e.clipboardData);
+          if (image) {
+            e.preventDefault();
+            if (!reading) void readImage(image);
+            return;
+          }
           // Ô nhập một dòng tự bỏ dấu xuống dòng làm dính "mã lệnh" với "số cont": tự đọc đoạn dán
           const clip = e.clipboardData.getData("text");
           if (!parseContainerOrder(clip).conts.length && !/[\r\n\t]/.test(clip.trim())) return;
@@ -89,7 +117,7 @@ export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editab
           }
         }}
         className="h-7 w-full min-w-0 rounded border border-ring bg-background px-1.5 font-mono text-sm outline-none"
-        placeholder="Dán lệnh + số cont"
+        placeholder="Dán chữ hoặc hình"
       />
     );
   }
@@ -102,7 +130,7 @@ export function ContainerOrderCell({ r, editable }: { r: ShipmentListRow; editab
         setText(value ?? "");
         setEditing(true);
       }}
-      title={`${value ? `${value}. ` : ""}Bấm rồi dán mã lệnh kèm số cont: lưu lệnh và sửa số cont chuyến ${r.shipment_code} nếu sai`}
+      title={`${value ? `${value}. ` : ""}Bấm rồi dán mã lệnh kèm số cont (chữ hoặc hình chụp): lưu lệnh và sửa số cont chuyến ${r.shipment_code} nếu sai`}
       className="flex h-7 w-full min-w-0 items-center rounded border border-dashed border-transparent px-1 text-left hover:border-muted-foreground/50 hover:bg-background"
     >
       {pending ? <Loader2 className="size-3.5 animate-spin" /> : value ? <span className="truncate font-mono">{value}</span> : <span className="text-xs text-muted-foreground">Dán lệnh</span>}

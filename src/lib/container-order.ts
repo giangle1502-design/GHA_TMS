@@ -1,5 +1,6 @@
 // Lệnh lấy cont (shipments.container_order_no, SQL 9069): tách "mã lệnh + số cont" người dùng dán vào một ô.
 // Dùng chung cho máy chủ và trình duyệt nên KHÔNG đặt "use client" / "server-only" ở đây.
+import { isValidContainerNo } from "@/lib/container-no";
 
 export const CONTAINER_ORDER_MAX = 60;
 
@@ -59,4 +60,31 @@ export function containerDistance(a: string, b: string): number {
       if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
     }
   return d[a.length][b.length];
+}
+
+const TO_DIGIT: Record<string, string> = { O: "0", Q: "0", D: "0", I: "1", L: "1", Z: "2", S: "5", G: "6", B: "8" };
+const TO_LETTER: Record<string, string> = { "0": "O", "1": "I", "2": "Z", "5": "S", "6": "G", "8": "B" };
+const asDigit = (ch: string) => TO_DIGIT[ch] ?? ch;
+
+/**
+ * Chữ đọc từ ảnh: bộ đọc hay nhầm O/0, S/5, B/8. Cụm 11 ký tự mà đổi về 4 chữ + 7 số thì đúng chữ số kiểm tra
+ * là số cont, sửa lại; còn lại (mã lệnh) giữ nguyên vì không có gì để đối chiếu.
+ */
+export function fixOcrOrderText(text: string): string {
+  return text
+    .split("\n")
+    .map((line) =>
+      line
+        .split(/\s+/)
+        .filter((t) => /[A-Z0-9]/.test(t))
+        .map((t) => {
+          // Một số bị đọc thành hai ký tự giống nhau ("5" thành "S5"): thử bỏ bớt một trong hai
+          const tries = t.length === 11 ? [t] : t.length === 12 ? [...t].flatMap((ch, i) => (i > 0 && asDigit(ch) === asDigit(t[i - 1]) ? [t.slice(0, i) + t.slice(i + 1)] : [])) : [];
+          const valid = new Set(tries.map((x) => [...x].map((ch, i) => (i < 4 ? (TO_LETTER[ch] ?? ch) : asDigit(ch))).join("")).filter(isValidContainerNo));
+          return valid.size === 1 ? [...valid][0] : t;
+        })
+        .join(" "),
+    )
+    .filter(Boolean)
+    .join("\n");
 }

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label, Textarea } from "@/components/ui/input";
 import { isValidContainerNo } from "@/lib/container-no";
+import { ocrContainerOrder, pastedImage } from "@/lib/ocr-container-order";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +43,7 @@ export function ContainerOrderButton() {
   const [lines, setLines] = useState<OrderLookupLine[] | null>(null);
   const [pick, setPick] = useState<Record<number, string | null>>({});
   const [finding, startFind] = useTransition();
+  const [reading, startRead] = useTransition();
   const [saving, startSave] = useTransition();
   const router = useRouter();
 
@@ -51,6 +53,20 @@ export function ContainerOrderButton() {
       if (!r.ok || !r.data) return void toast.error(r.ok ? "Không tìm được." : r.error);
       setLines(r.data);
       setPick(Object.fromEntries(r.data.map((l, i) => [i, autoPick(l)])));
+    });
+
+  /** Dán hình: đọc chữ, thêm vào khung để kiểm tra rồi mới bấm Tìm chuyến */
+  const readImage = (file: File) =>
+    startRead(async () => {
+      try {
+        const t = await ocrContainerOrder(file);
+        if (!t) return void toast.error("Không đọc được chữ trong hình. Chụp rõ, sát phần lệnh và số cont, hoặc gõ tay.");
+        setText((old) => [old.trimEnd(), t].filter(Boolean).join("\n"));
+        setLines(null);
+        toast.info("Đã đọc hình. So lại với hình rồi bấm Tìm chuyến.");
+      } catch {
+        toast.error("Không tải được bộ đọc hình. Kiểm tra mạng rồi dán lại, hoặc gõ tay.");
+      }
     });
 
   const chosen = (lines ?? []).flatMap((l, i) => {
@@ -90,7 +106,7 @@ export function ContainerOrderButton() {
           <DialogHeader>
             <DialogTitle>Lệnh lấy cont</DialogTitle>
             <DialogDescription>
-              Dán mã lệnh và số cont, mỗi cont một dòng, có thể kèm mã chuyến. Hệ thống tìm chuyến ở mọi ngày; chọn chuyến rồi bấm Lưu để ghi lệnh và sửa số cont sai.
+              Dán mã lệnh và số cont (chữ hoặc hình chụp), mỗi cont một dòng, có thể kèm mã chuyến. Hệ thống tìm chuyến ở mọi ngày; chọn chuyến rồi bấm Lưu để ghi lệnh và sửa số cont sai.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -103,11 +119,18 @@ export function ContainerOrderButton() {
                 setText(e.target.value);
                 setLines(null);
               }}
+              onPaste={(e) => {
+                const image = pastedImage(e.clipboardData);
+                if (!image) return;
+                e.preventDefault();
+                if (!reading) readImage(image);
+              }}
+              readOnly={reading}
               className="font-mono"
               placeholder={"7D9A21  CXDU2283488\nITC26121896380-002  SEKU5498688"}
             />
-            <Button onClick={() => find()} disabled={finding || saving || !text.trim()}>
-              {finding ? <Loader2 className="animate-spin" /> : <Search />} Tìm chuyến
+            <Button onClick={() => find()} disabled={finding || reading || saving || !text.trim()}>
+              {finding || reading ? <Loader2 className="animate-spin" /> : <Search />} {reading ? "Đang đọc hình…" : "Tìm chuyến"}
             </Button>
           </div>
           {lines ? (

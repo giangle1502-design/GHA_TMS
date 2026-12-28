@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { containerDistance, parseContainerOrder, withoutToken } from "@/lib/container-order";
+import { containerDistance, fixOcrOrderText, parseContainerOrder, withoutToken } from "@/lib/container-order";
 import { isValidContainerNo } from "@/lib/container-no";
 
 describe("dán lệnh lấy cont", () => {
@@ -23,6 +23,13 @@ describe("dán lệnh lấy cont", () => {
   it("bỏ mã chuyến dán kèm", () => {
     expect(withoutToken("S2612-0012 7D9A21", "S2612-0012")).toBe("7D9A21");
     expect(withoutToken("S2612-0012", "S2612-0012")).toBeNull();
+  });
+  it("sửa chữ đọc nhầm từ ảnh", () => {
+    expect(fixOcrOrderText("7D9A21 CXDU22B34B8\n- \nITC26121896380-002 5EKU549868B")).toBe("7D9A21 CXDU2283488\nITC26121896380-002 SEKU5498688");
+    // Đọc thật từ hình LE gửi: số 5 thành "S5"
+    expect(fixOcrOrderText("ITC26121896380-002 SEKUS5498688")).toBe("ITC26121896380-002 SEKU5498688");
+    // Đổi xong vẫn sai chữ số kiểm tra thì giữ nguyên, không đoán
+    expect(fixOcrOrderText("8K2B11 CXDU22B34B9")).toBe("8K2B11 CXDU22B34B9");
   });
   it("số cont gần giống", () => {
     expect(containerDistance("CXDU2283488", "CXDU2283488")).toBe(0);
