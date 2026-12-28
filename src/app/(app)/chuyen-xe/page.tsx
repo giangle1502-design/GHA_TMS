@@ -24,6 +24,7 @@ import { TabLink } from "@/components/dispatch/tab-link";
 import { ShipmentFilterBar } from "./filter-bar";
 import { ShipmentGrid } from "./shipment-grid";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
+import { ContainerOrderButton } from "@/components/dispatch/container-order-button";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
 import { ExportShipmentsButton } from "./export-button";
@@ -182,6 +183,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         actions={
           <>
             <DriverInfoButton variant="outline" shipmentIds={shareIds} label={`Thông tin tài xế (${shareIds.length} chuyến)`} canFill={canFillDriver} />
+            {canEdit ? <ContainerOrderButton /> : null}
             <DeliveryNoteButton ids={noteIds} />
             {yardIds.length ? <DeliveryNoteButton confirm ids={yardIds} /> : null}
             <Button variant="outline" asChild>

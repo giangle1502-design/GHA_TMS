@@ -2,6 +2,7 @@
 import ExcelJS from "exceljs";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { attachContainerNo } from "@/lib/shipment-container";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { formatDate, todayVN } from "@/lib/format";
@@ -111,7 +112,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       .limit(EXPORT_LIMIT + 1);
     if (error) throw error;
     const all = (data ?? []) as ShipmentListRow[];
-    const rows = all.slice(0, EXPORT_LIMIT);
+    const rows = await attachContainerNo(supabase, all.slice(0, EXPORT_LIMIT));
     const fees = await loadFeeCells(supabase, rows.map((r) => r.id));
 
     const wb = new ExcelJS.Workbook();
@@ -132,6 +133,8 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       { header: "Mã kế hoạch", key: "plan_code", width: 12 },
       { header: "Ngày giao dự kiến", key: "expected_delivery_at", width: 14 },
       { header: "Loại xe", key: "vehicle_type_name", width: 18 },
+      { header: "Số cont", key: "container_no", width: 15 },
+      { header: "Lệnh lấy cont", key: "container_order_no", width: 22, style: { numFmt: "@" } },
       { header: "Biển số", key: "plate_number", width: 12 },
       ...(canView3pl ? [{ header: "Nhà xe 3PL", key: "carrier_name", width: 22 }] : []),
       { header: "Tài xế", key: "driver_name", width: 22 },

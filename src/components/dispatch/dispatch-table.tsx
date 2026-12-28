@@ -43,6 +43,8 @@ import { DeliveryDaysCell } from "./delivery-days-cell";
 import { DriverPayCell } from "./driver-pay-cell";
 import { FreightPriceCell, QuickFreightButton } from "./quick-freight-dialog";
 import { ContainerNoCell } from "./container-no-cell";
+import { ContainerOrderCell } from "./container-order-cell";
+import { withContainerOrderColumn } from "@/lib/container-order";
 import { Carrier3plCell, Driver3plCell } from "./carrier-cells";
 import { FeeFlagCell } from "./fee-flag-cell";
 import { VehiclePlateCell } from "./vehicle-plate-cell";
@@ -214,6 +216,14 @@ const BASE_COLS: Col[] = [
     width: 120,
     hint: "Số container của chuyến. Bấm vào ô để nhập hoặc sửa, Enter để lưu, để trống rồi Enter để xóa.",
     sort: (r) => r.container_no,
+    render: () => null,
+  },
+  {
+    key: "container_order_no",
+    label: "Lệnh lấy cont",
+    width: 170,
+    hint: "Bấm vào ô rồi dán mã lệnh kèm số cont (VD 7D9A21 CXDU2283488): lưu lệnh ngay, số cont của chuyến đang khác thì sửa lại theo lệnh. Tìm lại chuyến bằng mã lệnh ở ô Tìm kiếm hoặc nút Lệnh lấy cont.",
+    sort: (r) => r.container_order_no,
     render: () => null,
   },
   {
@@ -471,7 +481,7 @@ export function DispatchTable({
   const [visibility, setVisibility] = useState<VisibilityState>(() =>
     Object.fromEntries((view?.hidden ?? cols.filter((c) => c.defaultHidden).map((c) => c.key)).map((k) => [k, false])),
   );
-  const [order, setOrder] = useState<ColumnOrderState>(() => view?.order ?? []);
+  const [order, setOrder] = useState<ColumnOrderState>(() => withContainerOrderColumn(view?.order ?? []));
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? DEFAULT_PINNED }));
   const [sorting, setSorting] = useState<SortingState>(() => view?.sort ?? []);
@@ -577,6 +587,8 @@ export function DispatchTable({
             <DeliveryDaysCell r={head} editable={canAssign} />
           ) : c.key === "container_no" ? (
             <ContainerNoCell r={head} editable={canAssign} />
+          ) : c.key === "container_order_no" ? (
+            <ContainerOrderCell r={head} editable={canAssign} />
           ) : c.key === "vehicle_driver" ? (
             vehicleDriverCell(r, canAssign && !grouped)
           ) : c.key === "plate_number" ? (

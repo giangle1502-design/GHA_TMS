@@ -39,6 +39,7 @@ const JOIN_KEYS: { key: keyof ShipmentListRow; sep: string }[] = [
   { key: "empty_return_name", sep: " + " },
   { key: "offroute_return_name", sep: " + " },
   { key: "container_no", sep: ", " },
+  { key: "container_order_no", sep: ", " },
   { key: "notes", sep: "; " },
 ];
 
