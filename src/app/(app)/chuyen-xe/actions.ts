@@ -5,6 +5,7 @@ import { z } from "zod";
 import { attachContainerNo } from "@/lib/shipment-container";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
+import { statementRouteLabel } from "@/lib/freight-statement";
 import { formatDate, todayVN } from "@/lib/format";
 import { isUuid, splitCustom, validateRecord } from "@/lib/entities/record";
 import { LOCKED_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipmentStatus } from "@/lib/status";
@@ -174,6 +175,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
             ];
           }),
         ),
+        route_label: statementRouteLabel(r),
         pickup_at: formatDate(r.pickup_at),
         expected_delivery_at: r.expected_delivery_at ? formatDate(r.expected_delivery_at) : "",
         quantity: Number(r.quantity),

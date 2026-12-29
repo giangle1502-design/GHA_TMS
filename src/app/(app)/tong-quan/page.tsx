@@ -14,6 +14,7 @@ import { BarChart } from "@/components/charts/bar-chart";
 import { LineChart } from "@/components/charts/line-chart";
 import { DonutChart } from "@/components/charts/donut-chart";
 import { addDaysYMD, formatDate, formatVND, startOfDayVN, todayVN } from "@/lib/format";
+import { statementRouteLabel } from "@/lib/freight-statement";
 import { bucketOf } from "@/lib/report-period";
 import { bucketForRange, dashFilterQuery, dmy, monthsForTrend, parseDashFilter, previousRange, vnDate } from "@/lib/dashboard-filter";
 import { DashboardFilterBar } from "./filter-bar";
@@ -45,6 +46,8 @@ type Recent = {
   customer_name: string | null;
   pickup_name: string | null;
   delivery_name: string | null;
+  route_label: string | null;
+  empty_return_name: string | null;
 };
 
 type RouteRow = { name: string; pickup_location_id: string; delivery_location_id: string; pickup: { name: string } | null; delivery: { name: string } | null };
@@ -137,7 +140,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       scope(
         supabase
           .from("shipment_list")
-          .select("id, shipment_code, status, pickup_at, plate_number, driver_name, customer_name, pickup_name, delivery_name")
+          .select("id, shipment_code, status, pickup_at, plate_number, driver_name, customer_name, pickup_name, delivery_name, route_label, empty_return_name")
           .gte("pickup_at", startOfDayVN(f.tu))
           .lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1))),
       )
@@ -387,11 +390,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                               <td className="max-w-56 px-3 py-2.5">
                                 <div className="truncate">{r.customer_name ?? "—"}</div>
                                 <div className="truncate text-xs text-muted-foreground 2xl:hidden">
-                                  {r.pickup_name ?? "?"} → {r.delivery_name ?? "?"}
+                                  {statementRouteLabel(r)}
                                 </div>
                               </td>
                               <td className="hidden max-w-56 truncate px-3 py-2.5 text-muted-foreground 2xl:table-cell">
-                                {r.pickup_name ?? "?"} → {r.delivery_name ?? "?"}
+                                {statementRouteLabel(r)}
                               </td>
                               <td className="px-3 py-2.5 whitespace-nowrap">
                                 {r.plate_number ?? <span className="text-muted-foreground">Chưa gán xe</span>}

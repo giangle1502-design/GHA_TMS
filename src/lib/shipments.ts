@@ -18,6 +18,8 @@ export type ShipmentListRow = {
   pickup_name: string | null;
   delivery_location_id: string;
   delivery_name: string | null;
+  /** Mã giao hàng của điểm giao (SQL 9071) */
+  delivery_code?: string | null;
   vehicle_type_id: string | null;
   vehicle_type_name: string | null;
   vehicle_id: string | null;

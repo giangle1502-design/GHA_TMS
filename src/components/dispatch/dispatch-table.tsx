@@ -52,7 +52,7 @@ import { CancelDialog, DeleteCancelledButton, PurgeShipmentButton, RestoreShipme
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
 import { DriverInfoButton } from "./driver-info-button";
 import { GroupCodes, LoadGroupButton, PerTrip } from "./load-group-button";
-import { groupHead, loadGroupCandidates, mergeLoadGroups, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type SortVal = string | number | null | undefined;
 type Col = {
@@ -88,7 +88,7 @@ function RouteLeg({ name, title }: { name: string; title: string }) {
 }
 
 /**
- * Ô Tuyến đường: Điểm nhận → Điểm giao → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
+ * Ô Tuyến đường: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
  * kèm Hạ hàng (trường "Điểm hạ hàng" nếu có) và Hạ rỗng trái tuyến
  */
 function routeCell(r: ShipmentListRow, dropOff?: string) {
@@ -97,7 +97,7 @@ function routeCell(r: ShipmentListRow, dropOff?: string) {
         <div className="truncate" title={r.pickup_name ? `Điểm nhận: ${r.pickup_name}` : undefined}>
           {r.pickup_name}
         </div>
-        {r.delivery_name ? <RouteLeg name={r.delivery_name} title="Điểm giao" /> : null}
+        {r.delivery_name ? <RouteLeg name={rowDeliveryLabel(r)} title="Điểm giao" /> : null}
         {r.empty_return_name ? <RouteLeg name={r.empty_return_name} title="Điểm hạ rỗng" /> : null}
         {dropOff ? (
           <div className="truncate text-xs text-muted-foreground" title={`Điểm hạ hàng: ${dropOff}`}>
@@ -113,9 +113,9 @@ function routeCell(r: ShipmentListRow, dropOff?: string) {
   );
 }
 
-/** Tuyến đường dạng một dòng: Điểm nhận → Điểm giao → Điểm hạ rỗng (bỏ điểm trống) */
-export function routeLine(r: Pick<ShipmentListRow, "pickup_name" | "delivery_name" | "empty_return_name">) {
-  return [r.pickup_name, r.delivery_name, r.empty_return_name].filter(Boolean).join(" → ");
+/** Tuyến đường dạng một dòng: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (bỏ điểm trống) */
+function routeLine(r: ShipmentListRow) {
+  return [r.pickup_name, rowDeliveryLabel(r), r.empty_return_name].filter(Boolean).join(" → ");
 }
 
 /** Ô Tuyến đường dạng chữ cho Excel */
