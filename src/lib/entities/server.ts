@@ -94,6 +94,7 @@ function columnRef(f: FieldDef): string {
 function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params: ListParams) {
   let q = query;
   for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
+  if (entity.listNotNull) q = q.not(entity.listNotNull, "is", null);
   if (entity.parentKey && params.parentId) q = q.eq(entity.parentKey, params.parentId);
   const term = params.q ? sanitizeSearch(params.q) : "";
   if (term) {

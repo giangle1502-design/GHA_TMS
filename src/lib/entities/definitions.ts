@@ -3000,6 +3000,43 @@ ENTITIES.customer_locations = {
     ),
 };
 
+// Tab Điểm giao cạnh tab Địa điểm (LE 29/12): điểm giao của mọi khách, mỗi dòng một điểm.
+// Biểu mẫu đi theo thứ tự chọn khách, đặt mã, rồi địa chỉ, thông tin xuất hóa đơn, map; cùng bảng locations nên dùng ngay khi tạo đơn.
+const DELIVERY_POINT_FIELDS: [string, Partial<FieldDef>][] = [
+  ["customer_id", { required: true, help: "Điểm giao này của khách nào. Chưa có khách thì bấm + để thêm." }],
+  ["delivery_code", { placeholder: "VD: TOPSAIL-01", help: "Tự đặt, mỗi điểm giao một mã, không trùng trong cùng một khách. Khách không dùng mã thì để trống." }],
+  ["name", { label: "Tên điểm giao", placeholder: "VD: Kho Bình Dương, Nhà máy Long An", help: "Tên hiện trên tuyến đường, kèm mã giao hàng." }],
+  ["full_address", { label: "Địa chỉ giao hàng" }],
+  ["billing_address", { list: true }],
+  ["google_maps_url", { list: true, label: "Map (link Google Maps)" }],
+  ["latitude", { list: true }],
+  ["longitude", { list: true }],
+  ["contact_name", {}],
+  ["phone", {}],
+  ["company_name", { list: false }],
+  ["tax_code", {}],
+  ["province", { list: false }],
+  ["email", {}],
+  ["operating_hours", {}],
+  ["gate_instructions", {}],
+  ["delivery_notes", {}],
+  ["status", {}],
+];
+ENTITIES.delivery_points = {
+  ...ENTITIES.locations,
+  key: "delivery_points",
+  label: "Điểm giao",
+  singular: "điểm giao",
+  search: ["name", "company_name", "full_address", "billing_address"],
+  defaultSort: { key: "created_at", desc: true },
+  listNotNull: "customer_id",
+  ownOrder: true,
+  prefillFromFilter: "customer_id",
+  quickFields: undefined,
+  archiveHint: "Điểm giao đã dùng trong đơn hoặc chuyến thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
+  fields: DELIVERY_POINT_FIELDS.map(([key, extra]) => ({ ...ENTITIES.locations.fields.find((f) => f.key === key)!, ...extra })),
+};
+
 // Ô Mã giao hàng (GHA 9070): các điểm giao đã đặt mã của khách; cùng bảng locations nên địa chỉ, định vị đi theo mã.
 ENTITIES.delivery_codes = {
   ...ENTITIES.locations,

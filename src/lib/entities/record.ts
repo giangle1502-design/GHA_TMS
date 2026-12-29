@@ -94,7 +94,7 @@ export function effectiveFields(entity: EntityDef, customRows: CustomFieldRow[],
     });
   const settings = systemSettingsOf(entity.customModule, customRows);
   const system = entity.fields.map((f) => applySystemSetting(f, settings[f.key]));
-  return applyLayout([...system, ...custom], layoutOf(entity.customModule, customRows));
+  return applyLayout([...system, ...custom], entity.ownOrder ? [] : layoutOf(entity.customModule, customRows));
 }
 
 /** Tùy chỉnh trường hệ thống đã lưu của màn hình (rỗng nếu chưa sửa) */

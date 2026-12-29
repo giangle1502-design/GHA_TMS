@@ -113,6 +113,12 @@ export type EntityDef = {
   detailPath?: string;
   /** Giá trị cố định khi ghi + điều kiện lọc khi đọc */
   fixed?: Record<string, string>;
+  /** Danh sách chỉ gồm dòng đã điền cột này (VD Điểm giao = địa điểm có gắn khách hàng) */
+  listNotNull?: string;
+  /** Giữ đúng thứ tự trường khai báo ở đây, không theo thứ tự biểu mẫu đã lưu của module dùng chung */
+  ownOrder?: boolean;
+  /** Đang lọc theo cột này thì nút Thêm mới điền sẵn giá trị lọc (VD lọc khách TOPSAIL rồi thêm nhiều điểm giao) */
+  prefillFromFilter?: string;
   /** Thực thể con: cột khóa ngoại trỏ tới cha */
   parentKey?: string;
   /** Một bản ghi duy nhất theo cha (pk = parentKey) */

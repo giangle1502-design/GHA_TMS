@@ -652,6 +652,7 @@ export function EntityTable(props: EntityTableProps) {
           onOpenChange={setFormOpen}
           record={editing}
           parentId={props.parentId}
+          initialValues={entity.prefillFromFilter && props.filters[entity.prefillFromFilter] ? { [entity.prefillFromFilter]: props.filters[entity.prefillFromFilter] } : undefined}
           refLabels={refLabels}
           revalidate={props.revalidate}
           onSaved={() => router.refresh()}
