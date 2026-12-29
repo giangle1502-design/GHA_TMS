@@ -2,13 +2,18 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Check, ChevronDown, Loader2, X } from "lucide-react";
+import { Check, ChevronDown, Loader2, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
-import { searchReferences, type RefOption } from "@/lib/entities/actions";
+import { ENTITIES } from "@/lib/entities/definitions";
+import { DELIVERY_PREFER } from "@/components/entities/reference-select";
+import { invalidateRefs, loadMeta, useRefSearch } from "@/components/entities/ref-store";
+import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
+import { useRefItemActions } from "@/components/entities/ref-item-actions";
+import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
 import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
-import { updateShipmentCustom } from "@/app/(app)/chuyen-xe/actions";
-import { formatValue } from "@/lib/entities/record";
+import { updateShipmentCustom, updateShipmentField } from "@/app/(app)/chuyen-xe/actions";
+import { formatValue, parseNumberVN } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
@@ -39,9 +44,6 @@ export function useQuickSave(r: ShipmentListRow, label: string) {
   return { pending, save };
 }
 
-/** Kết quả tìm danh mục trong phiên trình duyệt (theo danh mục + từ khóa) */
-const cache = new Map<string, RefOption[]>();
-
 /** Ô chọn từ danh mục (địa điểm, loại xe, tài xế…): bấm để mở ô tìm, chọn là lưu */
 export function RefPickCell({
   refKey,
@@ -53,6 +55,8 @@ export function RefPickCell({
   onPick,
   title,
   hint,
+  prefer,
+  quickDefaults,
 }: {
   refKey: string;
   value: string | null | undefined;
@@ -64,28 +68,41 @@ export function RefPickCell({
   title: string;
   /** Ghi chú cuối danh sách chọn */
   hint?: string;
+  /** Đưa các dòng có cột = giá trị lên đầu (VD điểm giao của khách hàng của chuyến) */
+  prefer?: { col: string; value: string; label: string; otherLabel: string };
+  /** Giá trị điền sẵn khi bấm Thêm mới */
+  quickDefaults?: Record<string, unknown>;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<RefOption[]>([]);
-  const [loading, startLoading] = useTransition();
+  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, prefer });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Nút "+ Thêm mới" (quy tắc của LE: ô chọn nào cũng thêm mới được tại chỗ)
+  const entity = ENTITIES[refKey];
+  const [meta, setMeta] = useState<Awaited<ReturnType<typeof loadMeta>>>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickName, setQuickName] = useState("");
+  const router = useRouter();
+  // Nút Sửa / Xóa cạnh từng mục (quy tắc của LE: mục tạo sai sửa/xóa ngay tại chỗ)
+  const itemActs = useRefItemActions({
+    refKey,
+    meta,
+    beforeOpen: () => setOpen(false),
+    onEdited: (id, newLabel) => {
+      invalidateRefs(refKey);
+      setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
+      // Mục đang chọn đổi tên: tải lại bảng để hiện tên mới
+      if (id === (value ?? "")) router.refresh();
+    },
+    onRemoved: (id) => {
+      invalidateRefs(refKey);
+      setOptions((xs) => xs.filter((o) => o.value !== id));
+      if (id === (value ?? "") && allowClear) onPick("", "");
+    },
+  });
   if (!editable) return <div className="truncate">{display}</div>;
+  const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
-  function search(term: string) {
-    const key = `${refKey}|${term.trim().toLowerCase()}`;
-    const hit = cache.get(key);
-    if (hit) setOptions(hit);
-    startLoading(async () => {
-      const res = await searchReferences(refKey, term, value ? [value] : []);
-      if (res.ok) {
-        const data = res.data ?? [];
-        if (cache.size > 300) cache.clear();
-        cache.set(key, data);
-        setOptions(data);
-      }
-    });
-  }
   function pick(id: string, label: string) {
     setOpen(false);
     if (id === (value ?? "")) return;
@@ -97,7 +114,10 @@ export function RefPickCell({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) search(q);
+        if (next) {
+          search(q, true);
+          if (entity && !meta) loadMeta(refKey).then(setMeta);
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -121,13 +141,25 @@ export function RefPickCell({
               <Loader2 className="size-4 animate-spin" /> Đang tìm…
             </li>
           ) : null}
-          {!loading && options.length === 0 ? <li className="px-2 py-2 text-muted-foreground">{q.trim() ? `Không có “${q.trim()}”.` : "Danh mục đang trống."}</li> : null}
-          {options.map((o) => (
+          {!loading && options.length === 0 ? (
+            <li className="px-2 py-2 text-muted-foreground">
+              {q.trim() ? `Không có “${q.trim()}”.` : "Danh mục đang trống."}
+              {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : ""}
+            </li>
+          ) : null}
+          {options.map((o, i) => (
             <li key={o.value}>
-              <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
-                <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
-                <span className="truncate">{o.label}</span>
-              </button>
+              {o.group && o.group !== options[i - 1]?.group ? (
+                <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
+              ) : null}
+              <div className="group/opt flex items-center rounded hover:bg-accent">
+                <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} title={o.label} className="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left">
+                  <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
+                  {o.code ? <span className="shrink-0 rounded border border-primary/40 bg-primary/5 px-1.5 text-xs font-semibold text-primary">{o.code}</span> : null}
+                  <span className="truncate">{o.label}</span>
+                </button>
+                {itemActs.itemButtons(o)}
+              </div>
             </li>
           ))}
         </ul>
@@ -138,8 +170,43 @@ export function RefPickCell({
             </button>
           </div>
         ) : null}
+        {canQuick ? (
+          <div className="border-t p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickName(q.trim());
+                setOpen(false);
+                setQuickOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-primary hover:bg-accent"
+            >
+              <Plus className="size-4" /> {q.trim() ? `Thêm mới “${q.trim()}”` : `Thêm ${entity.singular} mới`}
+            </button>
+          </div>
+        ) : null}
         {hint ? <p className="border-t px-2 py-1.5 text-xs text-muted-foreground">{hint}</p> : null}
       </PopoverContent>
+      {canQuick && meta ? (
+        <EntityFormDialog
+          entityKey={refKey}
+          customRows={meta.customRows}
+          open={quickOpen}
+          onOpenChange={setQuickOpen}
+          canAddField={meta.access.configureFields}
+          quick
+          initialValues={
+            quickName || quickDefaults
+              ? { ...(quickDefaults ?? {}), ...(quickName ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: quickName } : {}) }
+              : undefined
+          }
+          onSaved={(res) => {
+            invalidateRefs(refKey);
+            pick(res.id, res.label);
+          }}
+        />
+      ) : null}
+      {itemActs.dialogs}
     </Popover>
   );
 }
@@ -267,8 +334,7 @@ export function CustomFieldCell({ r, def, display, editable }: { r: ShipmentList
 
   if (def.type === "reference" && def.ref)
     return <RefPickCell refKey={def.ref} value={typeof cur === "string" ? cur : ""} display={display} editable allowClear={!def.required} pending={pending} title={title} onPick={(id) => save(id || null)} />;
-  if (def.type === "select")
-    return <SelectCell value={typeof cur === "string" ? cur : ""} options={def.options ?? []} display={display} editable pending={pending} title={title} allowEmpty={!def.required} onSave={(v) => save(v || null)} />;
+  if (def.type === "select") return <CustomSelectCell def={def} cur={cur} display={display} pending={pending} title={title} onSave={(v) => save(v || null)} />;
   if (def.type === "boolean")
     return (
       <label className="flex h-7 items-center gap-1.5" title={title}>
@@ -354,6 +420,8 @@ export function ShipmentRefCell({ r, field, display, editable }: { r: ShipmentLi
       allowClear={m.clear}
       pending={pending}
       hint={m.hint}
+      prefer={field === "delivery_location_id" && r.customer_id ? { ...DELIVERY_PREFER, value: r.customer_id } : undefined}
+      quickDefaults={field === "delivery_location_id" && r.customer_id ? { customer_id: r.customer_id } : undefined}
       title={`Bấm để đổi ${m.label.toLowerCase()} chuyến ${r.shipment_code}`}
       onPick={(id) => save({ field, value: id } as Omit<QuickEditInput, "shipmentId" | "version">)}
     />
@@ -373,5 +441,104 @@ export function PricingUnitCell({ r, display, editable, options }: { r: Shipment
       title={`Bấm để đổi đơn vị tính giá chuyến ${r.shipment_code}`}
       onSave={(v) => save({ field: "pricing_unit", value: v as "trip" | "km" | "ton" })}
     />
+  );
+}
+
+/**
+ * Ô gõ trực tiếp Đơn giá / % hỗ trợ dầu / Ghi chú của chuyến (bảng Điều phối): bấm vào ô, gõ, Enter hoặc bấm ra ngoài để lưu, Esc để thôi.
+ * Số nhập kiểu Việt Nam (3,500,000 hoặc 3500000). Lưu xong trả dòng mới cho bảng và tải lại dữ liệu.
+ */
+export function ShipmentInputCell({
+  r,
+  field,
+  label,
+  display,
+  editable,
+  onSaved,
+  className,
+}: {
+  r: ShipmentListRow;
+  field: "unit_price" | "fuel_support_rate" | "notes" | "quantity" | "trip_order";
+  label: string;
+  display: ReactNode;
+  editable: boolean;
+  onSaved?: (row: ShipmentListRow) => void;
+  className?: string;
+}) {
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
+  const [pending, start] = useTransition();
+  const isText = field === "notes";
+  const raw = r[field] as number | string | null | undefined;
+  const can = editable && r.status !== "cancelled";
+  if (!can) return <div className={cn("truncate", className)}>{display}</div>;
+  const initial = raw === null || raw === undefined || raw === "" ? "" : isText ? String(raw) : formatNumberPlain(Number(raw));
+
+  function commit(text: string) {
+    setEditing(false);
+    const v = text.trim();
+    if (v === initial.trim()) return;
+    let value: number | string | null;
+    if (isText) value = v || null;
+    else if (!v) {
+      if (field !== "fuel_support_rate" && field !== "trip_order") return void toast.error(`${r.shipment_code}: ${label} không được để trống.`);
+      value = null;
+    } else {
+      const n = parseNumberVN(v, field === "unit_price");
+      if (n === null || Number.isNaN(n)) return void toast.error(`${r.shipment_code}: ${label} phải là số.`);
+      value = n;
+    }
+    start(async () => {
+      const res = await updateShipmentField(r.id, field, value, r.version);
+      if (!res.ok || !res.data) return void toast.error(`${r.shipment_code}: ${res.ok ? "Không lưu được" : res.error}`);
+      onSaved?.(res.data);
+      toast.success(`${r.shipment_code}: đã lưu ${label.toLowerCase()}.`);
+      router.refresh();
+    });
+  }
+
+  const title = `Bấm để gõ ${label.toLowerCase()} chuyến ${r.shipment_code}`;
+  if (editing)
+    return (
+      <input
+        autoFocus
+        aria-label={title}
+        defaultValue={initial}
+        inputMode={isText ? undefined : "decimal"}
+        maxLength={isText ? 1000 : 20}
+        className={cn("h-7 w-full min-w-0 rounded border border-ring bg-background px-1.5 text-sm outline-none", !isText && "text-right tabular-nums")}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEditing(false);
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={(e) => commit(e.currentTarget.value)}
+      />
+    );
+  return (
+    <button type="button" disabled={pending} title={title} className={cn(cellBtn, !isText && "justify-end", className)} onClick={() => setEditing(true)}>
+      {pending ? <Loader2 className="size-3.5 animate-spin" /> : <span className="truncate">{display || empty}</span>}
+    </button>
+  );
+}
+
+/** Số không dấu phân cách để sửa (3500000, 8.5) */
+function formatNumberPlain(n: number) {
+  return Number.isFinite(n) ? String(n) : "";
+}
+
+/** Ô trường bổ sung kiểu Lựa chọn: chọn trong danh sách, nút + thêm lựa chọn mới rồi chọn luôn */
+function CustomSelectCell({ def, cur, display, pending, title, onSave }: { def: FieldDef; cur: unknown; display: ReactNode; pending: boolean; title: string; onSave: (v: string) => void }) {
+  const { options, canAdd } = useFieldOptions(def);
+  return (
+    <div className="flex items-center gap-0.5">
+      <div className="min-w-0 flex-1">
+        <SelectCell value={typeof cur === "string" ? cur : ""} options={options} display={display} editable pending={pending} title={title} allowEmpty={!def.required} onSave={onSave} />
+      </div>
+      {canAdd ? <AddOptionButton field={def} className="size-6 shrink-0" onAdded={(o) => onSave(o.value)} /> : null}
+    </div>
   );
 }

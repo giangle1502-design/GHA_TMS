@@ -3,6 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { isUuid } from "@/lib/entities/record";
 import type { TruckRateCard } from "@/lib/truck-rate";
+import type { TableViewConfig } from "@/lib/entities/types";
+import { loadTableView } from "@/lib/entities/server";
 
 export type ContPriceOption = {
   id: string;
@@ -41,6 +43,9 @@ export type PriceOptions = {
     customer_name: string | null;
     pickup_name: string | null;
     delivery_name: string | null;
+    /** Tên + địa chỉ điểm nhận / giao: gợi ý dòng bảng giá theo khu vực */
+    pickup_text: string;
+    delivery_text: string;
     empty_return_name: string | null;
     trip_date: string;
     unit_price: number;
@@ -55,6 +60,10 @@ export type PriceOptions = {
   cont: ContPriceOption[];
   truckCards: TruckRateCard[];
   routePrices: RoutePriceOption[];
+  /** Cấu hình cột đã lưu của bảng giá theo khu vực trong khung Nhập cước */
+  zoneView: TableViewConfig | null;
+  /** Quyền thêm / sửa / xóa bảng giá (nút cạnh ô chọn bảng giá) */
+  perms: { create: boolean; update: boolean; delete: boolean };
   /** CSDL chưa chạy SQL 9022 */
   missingTables: boolean;
 };
@@ -65,7 +74,7 @@ const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 export async function getShipmentPriceOptions(shipmentId: string): Promise<ActionResult<PriceOptions>> {
   return runAction(async () => {
     await requirePermission("shipments.update", "dispatch.update");
-    await requirePermission("price_lists.view");
+    const me = await requirePermission("price_lists.view");
     if (!isUuid(shipmentId)) throw new ActionError("Dữ liệu không hợp lệ.");
     const supabase = await createClient();
     const { data: s, error } = await supabase
@@ -73,7 +82,7 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       .select(
         "id, shipment_code, version, status, pickup_at, unit_price, fuel_support_rate, container_no, pickup_location_id, delivery_location_id, empty_return_location_id, vehicle_type_id, " +
           "order:transport_orders(customer_id, customer:customers!transport_orders_customer_id_fkey(name)), vehicle:vehicles!shipments_vehicle_id_fkey(vehicle_kind), trailer:vehicles!shipments_trailer_id_fkey(trailer_size), " +
-          "pickup:locations!shipments_pickup_location_id_fkey(name), delivery:locations!shipments_delivery_location_id_fkey(name), empty:locations!shipments_empty_return_location_id_fkey(name), " +
+          "pickup:locations!shipments_pickup_location_id_fkey(name, full_address, province), delivery:locations!shipments_delivery_location_id_fkey(name, full_address, province), empty:locations!shipments_empty_return_location_id_fkey(name), " +
           "items:shipment_items(weight_kg, quantity, unit)",
       )
       .eq("id", shipmentId)
@@ -96,21 +105,34 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       order: { customer_id: string; customer: { name: string } | null } | null;
       vehicle: { vehicle_kind: string } | null;
       trailer: { trailer_size: string | null } | null;
-      pickup: { name: string } | null;
-      delivery: { name: string } | null;
+      pickup: {
+        name: string;
+        full_address: string | null;
+        province: string | null;
+      } | null;
+      delivery: {
+        name: string;
+        full_address: string | null;
+        province: string | null;
+      } | null;
       empty: { name: string } | null;
-      items: { weight_kg: number | null; quantity: number | null; unit: string | null }[] | null;
+      items:
+        | {
+            weight_kg: number | null;
+            quantity: number | null;
+            unit: string | null;
+          }[]
+        | null;
     };
     const customerId = r.order?.customer_id ?? "";
-    const tripDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(r.pickup_at));
-    const kg = (r.items ?? []).reduce(
-      (a, x) => a + (x.weight_kg !== null ? Number(x.weight_kg) : /^\s*kg\s*$/i.test(x.unit ?? "") ? Number(x.quantity) || 0 : 0),
-      0,
-    );
+    const tripDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+    }).format(new Date(r.pickup_at));
+    const kg = (r.items ?? []).reduce((a, x) => a + (x.weight_kg !== null ? Number(x.weight_kg) : /^\s*kg\s*$/i.test(x.unit ?? "") ? Number(x.quantity) || 0 : 0), 0);
     const size = r.trailer?.trailer_size && ["20", "40", "45"].includes(r.trailer.trailer_size) ? r.trailer.trailer_size : null;
     const isContainer = Boolean(r.container_no?.trim()) || r.vehicle?.vehicle_kind === "tractor";
 
-    const [routeRes, contRes, cardRes, plRes] = await Promise.all([
+    const [routeRes, contRes, cardRes, plRes, zoneView] = await Promise.all([
       supabase.from("routes").select("distance_km").eq("pickup_location_id", r.pickup_location_id).eq("delivery_location_id", r.delivery_location_id).maybeSingle(),
       customerId
         ? supabase
@@ -137,10 +159,9 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
         p_vehicle_type_id: r.vehicle_type_id,
         p_on_date: tripDate,
       }),
+      loadTableView(supabase, "truck_zone_rates_pick", me.id),
     ]);
-    const missingTables = Boolean(
-      (contRes.error && /container_price_lists/.test(contRes.error.message ?? "")) || (cardRes.error && /truck_rate_cards/.test(cardRes.error.message ?? "")),
-    );
+    const missingTables = Boolean((contRes.error && /container_price_lists/.test(contRes.error.message ?? "")) || (cardRes.error && /truck_rate_cards/.test(cardRes.error.message ?? "")));
     if (contRes.error && !missingTables) throw contRes.error;
     if (cardRes.error && !missingTables) throw cardRes.error;
 
@@ -166,11 +187,20 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       })
       .sort((a, b) => b.match - a.match || (a.pickup_name + a.delivery_name).localeCompare(b.pickup_name + b.delivery_name, "vi"));
 
-    const truckCards = ((cardRes.data ?? []) as (TruckRateCard & { customer?: { name: string } | null })[])
+    const truckCards = (
+      (cardRes.data ?? []) as (TruckRateCard & {
+        customer?: { name: string } | null;
+      })[]
+    )
       .filter((c) => !c.customer_id || c.customer_id === customerId)
       // Bảng riêng của khách hàng lên trước bảng nội bộ dùng chung
       .sort((a, b) => Number(Boolean(b.customer_id)) - Number(Boolean(a.customer_id)))
-      .map(({ customer, ...c }) => ({ ...c, default_fuel_pct: Number(c.default_fuel_pct), customer_name: customer?.name ?? null }));
+      .map(({ customer, ...c }) => ({
+        ...c,
+        default_fuel_pct: Number(c.default_fuel_pct),
+        min_tons: c.min_tons === null || c.min_tons === undefined ? null : Number(c.min_tons),
+        customer_name: customer?.name ?? null,
+      }));
 
     const routePrices = ((plRes.error ? [] : plRes.data) ?? []) as RoutePriceOption[];
 
@@ -183,6 +213,8 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
         customer_name: r.order?.customer?.name ?? null,
         pickup_name: r.pickup?.name ?? null,
         delivery_name: r.delivery?.name ?? null,
+        pickup_text: [r.pickup?.name, r.pickup?.full_address, r.pickup?.province].filter(Boolean).join(", "),
+        delivery_text: [r.delivery?.name, r.delivery?.full_address, r.delivery?.province].filter(Boolean).join(", "),
         empty_return_name: r.empty?.name ?? null,
         trip_date: tripDate,
         unit_price: Number(r.unit_price),
@@ -196,7 +228,18 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       },
       cont,
       truckCards,
-      routePrices: routePrices.map((p) => ({ ...p, unit_price: Number(p.unit_price), fuel_support_rate: n(p.fuel_support_rate), surcharge_amount: Number(p.surcharge_amount) })),
+      routePrices: routePrices.map((p) => ({
+        ...p,
+        unit_price: Number(p.unit_price),
+        fuel_support_rate: n(p.fuel_support_rate),
+        surcharge_amount: Number(p.surcharge_amount),
+      })),
+      zoneView,
+      perms: {
+        create: me.permissions.has("price_lists.create"),
+        update: me.permissions.has("price_lists.update"),
+        delete: me.permissions.has("price_lists.delete"),
+      },
       missingTables,
     };
   });

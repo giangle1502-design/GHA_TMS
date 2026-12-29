@@ -1,18 +1,37 @@
 "use client";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Pencil, Plus, Receipt, Trash2 } from "lucide-react";
+import { AlertTriangle, Pencil, Plus, Receipt, Trash2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { uploadWithTicket } from "@/lib/driver-link/upload";
 import { addExpense, addExpenseSheet, requestUploadTicket } from "./actions";
 import { requestExpenseTicket, updateExpense } from "./tien/actions";
 import { PhotoPicker, type PickedFile } from "./photo-picker";
+import { chiHoError, chiHoMismatch, type ChiHo } from "@/lib/chi-ho";
+
+export { chiHoError, type ChiHo };
 
 export type ExpenseCategory = { id: string; name: string; group: string; requires_image: boolean; requires_approval: boolean };
 
 /** Một dòng chi phí đang nhập trên điện thoại */
 export type ExpenseLine = { key: string; cat: string; amount: number | null; note: string; files: PickedFile[] };
+
+/** Khung nhắc chi hộ đầu hộp thoại nhập chi phí */
+export function ChiHoNotice({ code, chiHo, sheet = false }: { code: string; chiHo?: ChiHo | null; sheet?: boolean }) {
+  if (!chiHo?.required) return null;
+  return (
+    <div data-chi-ho-notice role="note" className="flex gap-2 rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+      <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
+      <div>
+        <b>Chuyến {code} CÓ PHÍ CHI HỘ.</b>{" "}
+        {sheet
+          ? "Ghi rõ phí nâng, hạ, cược cont… trên phiếu chi phí của đúng chuyến này."
+          : "Phí nâng, hạ, cược cont… của chuyến này nhập vào đây, đúng mã chuyến này, không nhập sang chuyến khác."}
+      </div>
+    </div>
+  );
+}
 
 export const newLine = (): ExpenseLine => ({ key: crypto.randomUUID(), cat: "", amount: null, note: "", files: [] });
 
@@ -80,6 +99,8 @@ export function ExpenseLineFields({
   onChange,
   imageHint,
   photos = true,
+  chiHo,
+  code,
 }: {
   line: ExpenseLine;
   idx: string;
@@ -88,8 +109,11 @@ export function ExpenseLineFields({
   imageHint?: string;
   /** Cấu hình tắt chụp ảnh: ẩn ô chụp hóa đơn */
   photos?: boolean;
+  chiHo?: ChiHo | null;
+  code?: string;
 }) {
   const c = categories.find((x) => x.id === line.cat);
+  const isChiHo = !!c && !!chiHo?.categoryIds.includes(c.id);
   const groups = [...new Set(categories.map((x) => x.group))];
   return (
     <div className="space-y-3">
@@ -110,6 +134,19 @@ export function ExpenseLineFields({
             {!photos ? "" : c.requires_image ? "Bắt buộc chụp hóa đơn / biên lai. " : "Ảnh hóa đơn không bắt buộc. "}
             {c.requires_approval ? "Cần Giám đốc duyệt." : "Không cần duyệt."}
           </p>
+        ) : null}
+        {isChiHo && chiHo ? (
+          chiHo.required ? (
+            <p data-chi-ho-ok className="mt-1 rounded-lg bg-success/10 p-2 text-sm font-medium">Phí chi hộ: đúng chuyến {code} có chi hộ.</p>
+          ) : (
+            <p data-chi-ho-warn role="alert" className="mt-1 flex gap-1.5 rounded-lg border border-destructive bg-destructive/10 p-2 text-sm font-medium text-destructive">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                Chuyến {code} KHÔNG có phí chi hộ. Phí chi hộ phải nhập vào đúng chuyến có chi hộ
+                {chiHo.otherCodes.length ? <>: <b>{chiHo.otherCodes.join(", ")}</b></> : ""}. Kiểm tra lại mã chuyến.
+              </span>
+            </p>
+          )
         ) : null}
       </div>
       <div>
@@ -144,11 +181,20 @@ export function ExpenseLinesEditor({
   onChange,
   categories,
   photos = true,
+  chiHo,
+  code,
+  confirmed = false,
+  onConfirm,
 }: {
   lines: ExpenseLine[];
   onChange: (l: ExpenseLine[]) => void;
   categories: ExpenseCategory[];
   photos?: boolean;
+  chiHo?: ChiHo | null;
+  code?: string;
+  /** Đã xác nhận nhập phí chi hộ vào chuyến không tick chi hộ */
+  confirmed?: boolean;
+  onConfirm?: (v: boolean) => void;
 }) {
   const total = lines.reduce((s, l) => s + (l.amount ?? 0), 0);
   return (
@@ -163,12 +209,18 @@ export function ExpenseLinesEditor({
               </button>
             ) : null}
           </div>
-          <ExpenseLineFields line={l} idx={String(i + 1)} categories={categories} photos={photos} onChange={(n) => onChange(lines.map((x) => (x.key === l.key ? n : x)))} />
+          <ExpenseLineFields line={l} idx={String(i + 1)} categories={categories} photos={photos} chiHo={chiHo} code={code} onChange={(n) => onChange(lines.map((x) => (x.key === l.key ? n : x)))} />
         </div>
       ))}
       <button type="button" onClick={() => onChange([...lines, newLine()])} className="flex w-full items-center justify-center gap-1 rounded-xl border border-dashed py-3 text-sm font-medium text-primary">
         <Plus className="size-4" /> Thêm khoản chi phí
       </button>
+      {chiHoMismatch(lines, chiHo) && onConfirm ? (
+        <label data-chi-ho-confirm className="flex items-start gap-2 rounded-xl border border-destructive p-3 text-sm font-medium">
+          <input type="checkbox" className="mt-0.5 size-5" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} />
+          <span>Tôi đã kiểm tra: phí chi hộ này đúng chuyến {code}</span>
+        </label>
+      ) : null}
       {total > 0 ? (
         <p className="text-right text-sm">
           Tổng: <b className="tabular-nums">{total.toLocaleString("en-US")} đ</b>
@@ -201,10 +253,23 @@ export async function submitLines(shipmentId: string, lines: ExpenseLine[], onPr
 }
 
 /** Bổ sung chi phí cho chuyến đã hoàn thành (khi văn phòng chưa đóng chuyến) */
-export function AddExpenseButton({ shipmentId, code, categories, photos = true }: { shipmentId: string; code: string; categories: ExpenseCategory[]; photos?: boolean }) {
+export function AddExpenseButton({
+  shipmentId,
+  code,
+  categories,
+  photos = true,
+  chiHo,
+}: {
+  shipmentId: string;
+  code: string;
+  categories: ExpenseCategory[];
+  photos?: boolean;
+  chiHo?: ChiHo | null;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [lines, setLines] = useState<ExpenseLine[]>(() => [newLine()]);
+  const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -214,6 +279,8 @@ export function AddExpenseButton({ shipmentId, code, categories, photos = true }
       setError(null);
       const bad = lines.map((l, i) => lineError(l, categories, lines.length > 1 ? i + 1 : null, photos)).find(Boolean);
       if (bad) return setError(bad);
+      const wrong = chiHoError(lines, chiHo, confirmed, code);
+      if (wrong) return setError(wrong);
       const r = await submitLines(shipmentId, lines, setProgress);
       setProgress(null);
       router.refresh();
@@ -222,6 +289,7 @@ export function AddExpenseButton({ shipmentId, code, categories, photos = true }
         return setError(`${r.error} Các khoản còn lại trên màn hình chưa lưu, bấm gửi lại.`);
       }
       setLines([newLine()]);
+      setConfirmed(false);
       setOpen(false);
     });
   }
@@ -237,7 +305,8 @@ export function AddExpenseButton({ shipmentId, code, categories, photos = true }
             <DialogTitle>Bổ sung chi phí chuyến {code}</DialogTitle>
             <DialogDescription>Nhập khoản bị sót. Sau khi văn phòng đóng chuyến sẽ không bổ sung được nữa.</DialogDescription>
           </DialogHeader>
-          <ExpenseLinesEditor lines={lines} onChange={setLines} categories={categories} photos={photos} />
+          <ChiHoNotice code={code} chiHo={chiHo} />
+          <ExpenseLinesEditor lines={lines} onChange={setLines} categories={categories} photos={photos} chiHo={chiHo} code={code} confirmed={confirmed} onConfirm={setConfirmed} />
           <Err error={error} />
           <button type="button" disabled={pending} onClick={submit} className={`${bigBtn} bg-primary text-primary-foreground`}>
             {progress ?? (pending ? "Đang gửi…" : "Gửi chi phí")}
@@ -318,7 +387,7 @@ export function EditExpenseButton({ expense, categories, photos = true }: { expe
 }
 
 /** Gửi thêm ảnh phiếu chi phí cho chuyến đã hoàn thành (văn phòng nhập chi phí theo phiếu) */
-export function AddSheetButton({ shipmentId, code }: { shipmentId: string; code: string }) {
+export function AddSheetButton({ shipmentId, code, chiHo }: { shipmentId: string; code: string; chiHo?: ChiHo | null }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<PickedFile[]>([]);
@@ -356,6 +425,7 @@ export function AddSheetButton({ shipmentId, code }: { shipmentId: string; code:
             <DialogTitle>Gửi thêm phiếu chi phí chuyến {code}</DialogTitle>
             <DialogDescription>Chụp phiếu chi phí bị sót. Văn phòng nhập chi phí theo phiếu. Sau khi văn phòng đóng chuyến sẽ không gửi thêm được.</DialogDescription>
           </DialogHeader>
+          <ChiHoNotice code={code} chiHo={chiHo} sheet />
           <PhotoPicker value={files} onChange={setFiles} label="Chụp phiếu chi phí" kinds={[{ value: "receipt", label: "Phiếu chi phí" }]} />
           <Err error={error} />
           <button type="button" disabled={pending} onClick={submit} className={`${bigBtn} bg-primary text-primary-foreground`}>

@@ -3,11 +3,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Truck, Wallet } from "lucide-react";
 
-/** Thanh dưới cùng của ứng dụng tài xế: Chuyến / Ứng tiền & chi phí */
+/** Thanh dưới cùng của ứng dụng tài xế: Chuyến (Nhận đơn, Chi hộ) / Ứng tiền & chi phí */
 export function DriverNav() {
   const path = usePathname();
   const items = [
-    { href: "/tx", label: "Chuyến", icon: Truck, active: path === "/tx" },
+    { href: "/tx", label: "Chuyến", icon: Truck, active: path === "/tx" || path.startsWith("/tx/chi-ho") },
     { href: "/tx/tien", label: "Ứng tiền & chi phí", icon: Wallet, active: path.startsWith("/tx/tien") },
   ];
   return (

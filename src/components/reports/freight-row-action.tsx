@@ -15,7 +15,8 @@ export function FreightRowAction({ row }: RowActionProps) {
   const [open, setOpen] = useState(false);
   const id = String(row.id ?? "");
   const code = String(row.shipment_code ?? "");
-  const missing = !(Number(row.freight_amount ?? 0) > 0);
+  // Chuyến "Không tính tiền khách" (9062) cước 0 là đúng, không nhắc nhập cước
+  const missing = !(Number(row.freight_amount ?? 0) > 0) && !row.no_charge;
   if (!id) return null;
   return (
     <>

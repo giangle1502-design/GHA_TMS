@@ -12,6 +12,7 @@ const inviteSchema = z.object({
   roleCodes: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)).min(1, "Chọn ít nhất một vai trò"),
   driverId: uuid.optional().or(z.literal("").transform(() => undefined)),
   note: z.string().max(500).optional(),
+  customerIds: z.array(uuid).max(500).optional(),
 });
 
 export async function inviteUser(input: z.input<typeof inviteSchema>): Promise<ActionResult> {
@@ -20,12 +21,18 @@ export async function inviteUser(input: z.input<typeof inviteSchema>): Promise<A
     const parsed = inviteSchema.safeParse(input);
     if (!parsed.success) throw new ActionError(parsed.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
     const { email, roleCodes, driverId, note } = parsed.data;
+    const customerIds = [...new Set(parsed.data.customerIds ?? [])];
+    if (roleCodes.includes("customer_statement") && !customerIds.length) {
+      throw new ActionError("Tài khoản khách xem bảng kê phải chọn ít nhất một công ty được xem.");
+    }
     const supabase = await createClient();
     const { error } = await supabase.rpc("invite_user", {
       p_email: email,
       p_role_codes: roleCodes,
       p_driver_id: driverId ?? null,
       p_note: note ?? null,
+      // Chỉ gửi khi có chọn công ty (SQL 9051)
+      ...(customerIds.length ? { p_customer_ids: customerIds } : {}),
     });
     if (error) throw error;
     revalidatePath("/nguoi-dung");

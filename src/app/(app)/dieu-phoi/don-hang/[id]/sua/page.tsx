@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
+import { returnLabel, safeReturnTo } from "@/lib/return-to";
 import { Button } from "@/components/ui/button";
 import { requirePagePermission } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
@@ -85,14 +86,16 @@ type ItemRow = {
 const SHIP_COLS =
   "id, shipment_code, status, version, receivable_id, pickup_at, expected_delivery_at, pickup_location_id, delivery_location_id, empty_return_location_id, offroute_return_location_id, trip_order, vehicle_type_id, container_no, vehicle_id, driver_id, price_list_id, unit_price, pricing_unit, quantity, surcharge_amount, fuel_support_rate, fuel_support_base, fuel_support_amount, pricing_snapshot, notes, pod_photo_required, custom_fields";
 
-export default async function Page(props: { params: Promise<{ id: string }>; searchParams: Promise<{ nhanban?: string }> }) {
+export default async function Page(props: { params: Promise<{ id: string }>; searchParams: Promise<{ nhanban?: string; ve?: string | string[] }> }) {
   return withErrorDetail(() => PageInner(props));
 }
 
-async function PageInner({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ nhanban?: string }> }) {
+async function PageInner({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ nhanban?: string; ve?: string | string[] }> }) {
   const me = await requirePagePermission("dispatch.update");
   const { id } = await params;
-  const { nhanban } = await searchParams;
+  const { nhanban, ve: veRaw } = await searchParams;
+  // Mở Sửa từ Điều phối: Đóng / Lưu xong quay về đúng Điều phối (bộ lọc, tab đang xem)
+  const ve = safeReturnTo(veRaw);
   if (!isUuid(id)) notFound();
   const sb = await createClient();
   // Mặc định ô "Khách yêu cầu chụp chứng từ" (Cấu hình → Ứng dụng tài xế); CSDL chưa nâng cấp thì bật
@@ -256,13 +259,13 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
   const stockRes = await stockTargetOptions({ orderId: o.id });
   return (
     <>
-      <Link href={`/dieu-phoi/don-hang/${o.id}`} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> Đơn hàng {o.order_code}
+      <Link href={ve ?? `/dieu-phoi/don-hang/${o.id}`} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="size-4" /> {ve ? returnLabel(ve) : `Đơn hàng ${o.order_code}`}
       </Link>
       <PageHeader
         actions={
           <Button asChild variant="outline">
-            <Link href={`/dieu-phoi/don-hang/${o.id}`}>
+            <Link href={ve ?? `/dieu-phoi/don-hang/${o.id}`}>
               <X /> Đóng
             </Link>
           </Button>
@@ -278,7 +281,8 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
         <OrderForm
           podPhotoDefault={podPhotoDefault}
           stock={stockRes.ok ? stockRes.data : null}
-          closeHref={`/dieu-phoi/don-hang/${o.id}`}
+          closeHref={ve ?? `/dieu-phoi/don-hang/${o.id}`}
+          returnTo={ve ?? undefined}
           edit={edit}
           canCreate={o.status === "open" && me.permissions.has("dispatch.create")}
           duplicateOf={nhanban && isUuid(nhanban) ? nhanban : undefined}

@@ -34,7 +34,23 @@ export type ReportColumn<T> = {
   value: (r: T) => string | number | null | undefined;
   /** Cách hiển thị (mặc định: giá trị thô) */
   render?: (r: T) => ReactNode;
+  /** Ẩn sẵn khi chưa lưu cấu hình (bật lại ở nút Cột) */
+  defaultHidden?: boolean;
+  /** Màu chữ tiêu đề: rev = doanh thu (xanh lá), cost = chi phí (cam), sum = tổng hợp (xanh dương) */
+  tone?: "rev" | "cost" | "sum";
+  /** Giải thích hiện khi rê chuột vào tiêu đề */
+  hint?: string;
 };
+
+const TONE_HEAD = { rev: "text-emerald-700 dark:text-emerald-400", cost: "text-orange-700 dark:text-orange-400", sum: "text-sky-800 dark:text-sky-300" } as const;
+
+/** Cột ẩn mặc định: theo cấu hình đã lưu; cột mới (chưa có trong cấu hình) có defaultHidden thì ẩn */
+function initialVisibility<T>(cols: ReportColumn<T>[], view: TableViewConfig | null): VisibilityState {
+  const known = new Set(view?.order ?? []);
+  const out: VisibilityState = Object.fromEntries((view?.hidden ?? []).map((k) => [k, false]));
+  for (const c of cols) if (c.defaultHidden && !known.has(c.key)) out[c.key] = false;
+  return out;
+}
 
 const fold = (v: string) => v.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
 
@@ -82,7 +98,7 @@ export function ReportGrid<T>({
   const [term, setTerm] = useState("");
   const [exporting, setExporting] = useState(false);
   const [adv, setAdv] = useState<AdvCondition[]>([]);
-  const [visibility, setVisibility] = useState<VisibilityState>(() => Object.fromEntries((view?.hidden ?? []).map((k) => [k, false])));
+  const [visibility, setVisibility] = useState<VisibilityState>(() => initialVisibility(cols, view));
   const [order, setOrder] = useState<ColumnOrderState>(() => view?.order ?? []);
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? defaultPinned }));
@@ -240,7 +256,7 @@ export function ReportGrid<T>({
               startSave(async () => {
                 const r = await resetTableView(tableKey);
                 if (!r.ok) return void toast.error(r.error);
-                setVisibility({});
+                setVisibility(initialVisibility(cols, null));
                 setOrder([]);
                 setSizing({});
                 setPinning({ left: defaultPinned });
@@ -279,10 +295,11 @@ export function ReportGrid<T>({
                         dropColumn(col.id);
                       }}
                       onDragEnd={() => setDragCol(null)}
-                      title="Kéo để đổi vị trí cột"
+                      title={c.hint ? `${c.label}: ${c.hint}` : "Kéo để đổi vị trí cột"}
                       className={cn(
                         "relative cursor-grab border-r border-b border-sky-200 bg-sky-100 px-2 py-2 font-bold whitespace-nowrap active:cursor-grabbing dark:border-sky-800 dark:bg-sky-950",
                         c.align === "right" && "text-right",
+                        c.tone && TONE_HEAD[c.tone],
                         col.getIsPinned() && col.getIsLastColumn("left") && "border-r",
                         dragCol === col.id && "opacity-50",
                       )}

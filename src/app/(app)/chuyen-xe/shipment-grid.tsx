@@ -1,6 +1,6 @@
 "use client";
 import { DriverPayCell } from "@/components/dispatch/driver-pay-cell";
-import { useEffect, useMemo, useRef, useState, useTransition, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -15,7 +15,7 @@ import {
   type VisibilityState,
 } from "@tanstack/react-table";
 import { toast } from "sonner";
-import { Loader2, RotateCcw, Save } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AdvancedFilter } from "@/components/advanced-filter";
 import { ColumnsMenu } from "@/components/grid/columns-menu";
@@ -29,21 +29,27 @@ import type { FieldDef, TableViewConfig } from "@/lib/entities/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
-import { LOCKED_STATUSES, PRICING_UNITS } from "@/lib/status";
+import { LOCKED_STATUSES, PRICING_UNITS, parseStatusSort } from "@/lib/status";
 import { ASSIGNED_ROW_CELL, DROP_OFF_RE, SHIPMENT_ADV_FIELDS, isAssignedRow, isLate, type ShipmentListRow } from "@/lib/shipments";
 import { StatusBadge } from "@/components/dispatch/status-badge";
 import { updateShipmentField, type EditableField } from "./actions";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
 import { VehicleOrderCell } from "@/components/dispatch/vehicle-order-cell";
 import { ContainerNoCell } from "@/components/dispatch/container-no-cell";
+import { ContainerOrderCell } from "@/components/dispatch/container-order-cell";
+import { withContainerOrderColumn } from "@/lib/container-order";
 import { DeliveryDaysCell } from "@/components/dispatch/delivery-days-cell";
+import { DocCompleteCell } from "@/components/dispatch/doc-complete-cell";
+import { FeeCellInput } from "@/components/dispatch/fee-cell";
+import { FEE_KINDS, type FeeKind, type FeeKindTypes } from "@/lib/shipment-fee-cells";
+import { FeeFlagCell } from "@/components/dispatch/fee-flag-cell";
 import { CustomFieldCell, PricingUnitCell, ShipmentDateCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import { VehiclePlateCell } from "@/components/dispatch/vehicle-plate-cell";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
 import { PricePickButton, QuickFreightButton } from "@/components/dispatch/quick-freight-dialog";
 import { GroupCodes, LoadGroupButton, PerTrip } from "@/components/dispatch/load-group-button";
-import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowMembers, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowMembers, rowRouteLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type Col = {
   key: string;
@@ -60,8 +66,16 @@ type Col = {
   profit?: boolean;
   /** Cột nhà xe 3PL: chỉ người có quyền xem 3PL */
   only3pl?: boolean;
+  /** Phí hạ / nâng / cược hoặc số hóa đơn của phí đó (nhập ngay trên ô) */
+  fee?: { kind: FeeKind; part: "amount" | "ref" };
   render: (r: ShipmentListRow) => ReactNode;
 };
+
+/** Phí hạ, Số hóa đơn hạ, Phí nâng, Số hóa đơn nâng, Phí cược, Số hóa đơn cược */
+const FEE_COLS: Col[] = FEE_KINDS.flatMap(({ kind, label, short }): Col[] => [
+  { key: `fee_${kind}`, label, width: 115, align: "right", fee: { kind, part: "amount" }, render: (r) => (r.fee_cells?.[kind]?.amount ? formatVND(r.fee_cells[kind].amount) : "") },
+  { key: `feeref_${kind}`, label: `Số hóa đơn ${short}`, width: 130, fee: { kind, part: "ref" }, render: (r) => r.fee_cells?.[kind]?.ref ?? "" },
+]);
 
 const COLS: Col[] = [
   { key: "pickup_at", label: "Ngày nhận", width: 110, render: (r) => formatDate(r.pickup_at) },
@@ -80,6 +94,8 @@ const COLS: Col[] = [
       </span>
     ),
   },
+  // Tick là lưu ngay vào chuyến (ô vẽ ở cellOf)
+  { key: "doc_complete", label: "Đủ chứng từ", width: 84, render: (r) => (r.document_status === "verified" ? "Có" : "") },
   {
     key: "order_code",
     label: "Đơn hàng",
@@ -102,7 +118,7 @@ const COLS: Col[] = [
   { key: "customer_name", label: "Khách hàng", width: 180, defaultHidden: true, render: (r) => r.customer_name },
   { key: "pickup_name", label: "Điểm nhận", width: 170, render: (r) => r.pickup_name },
   { key: "delivery_name", label: "Điểm giao", width: 170, render: (r) => r.delivery_name },
-  { key: "route_label", label: "Tuyến đường", width: 240, render: (r) => r.route_label ?? `${r.pickup_name ?? ""} → ${r.delivery_name ?? ""}` },
+  { key: "route_label", label: "Tuyến đường", width: 240, render: (r) => rowRouteLabel(r) },
   { key: "empty_return_name", label: "Điểm hạ rỗng", width: 160, render: (r) => r.empty_return_name },
   {
     key: "offroute_return_name",
@@ -127,9 +143,14 @@ const COLS: Col[] = [
     defaultHidden: true,
     render: (r) => r.delivery_days ?? (r.work_days && r.work_days > 1 ? r.work_days : ""),
   },
+  // Tick là lưu ngay vào chuyến (ô vẽ ở cellOf), không phải mở Sửa đơn
+  { key: "requires_pass_through", label: "Có chi hộ", width: 72, render: (r) => (r.requires_pass_through ? "Có" : "") },
+  { key: "requires_loading", label: "Có bốc xếp", width: 80, render: (r) => (r.requires_loading ? "Có" : "") },
   { key: "plan_code", label: "Kế hoạch", width: 100, defaultHidden: true, render: (r) => r.plan_code },
   { key: "vehicle_type_name", label: "Loại xe", width: 120, render: (r) => r.vehicle_type_name },
   { key: "container_no", label: "Số cont", width: 120, render: (r) => r.container_no },
+  // Dán "mã lệnh + số cont": lưu lệnh, số cont sai thì sửa theo (ô vẽ ở cellOf)
+  { key: "container_order_no", label: "Lệnh lấy cont", width: 170, render: (r) => r.container_order_no },
   { key: "plate_number", label: "Biển số", width: 110, render: (r) => r.plate_number },
   {
     key: "carrier_name",
@@ -161,6 +182,7 @@ const COLS: Col[] = [
     render: (r) => <b title="Đơn giá × SL × (1 + % dầu) + phụ phí + phụ thu vé, hạ xa + BOT, neo">{formatVND(r.transport_fee ?? Number(r.freight_amount) + Number(r.surcharge_amount) + Number(r.fuel_support_amount))}</b>,
   },
   { key: "pass_through_fee", label: "Phí chi hộ", width: 115, align: "right", render: (r) => formatVND(r.pass_through_fee ?? 0) },
+  ...FEE_COLS,
   { key: "declaration_fee", label: "Phí tờ khai", width: 110, align: "right", render: (r) => formatVND(r.declaration_fee ?? 0) },
   { key: "loading_fee", label: "Phí bốc xếp", width: 110, align: "right", render: (r) => formatVND(r.loading_fee ?? 0) },
   { key: "extra_fee_amount", label: "Phí khác (tính doanh thu)", width: 130, align: "right", defaultHidden: true, render: (r) => formatVND(r.extra_fee_amount) },
@@ -213,13 +235,13 @@ const COLS: Col[] = [
 const DEFAULT_PINNED = ["pickup_at", "shipment_code"];
 
 /** Ô của dòng gộp hiện riêng từng chuyến (sửa nhanh được, hoặc là số riêng của chuyến) */
-const PER_TRIP_COLS = new Set(["unit_price", "pricing_unit", "quantity", "fuel_support_rate", "driver_pay", "notes"]);
+const PER_TRIP_COLS = new Set(["unit_price", "pricing_unit", "quantity", "fuel_support_rate", "driver_pay", "notes", "doc_complete"]);
 /** Dòng gộp: một giá trị cho cả nhóm (một xe, một lượt) */
-const GROUP_ONE_COLS = new Set(["trip_order", "container_no", "delivery_days"]);
+const GROUP_ONE_COLS = new Set(["trip_order", "container_no", "container_order_no", "delivery_days"]);
 /** Dòng gộp tính cước theo mã chuyến: một đơn giá (chuyến đầu) */
 const PRICE_COLS = new Set(["unit_price", "pricing_unit", "quantity", "fuel_support_rate", "surcharge_amount"]);
 /** Ô của dòng gộp: các chuyến cùng giá trị thì hiện 1 lần, khác nhau thì từng chuyến */
-const SAME_COLS = new Set(["pickup_name", "delivery_name", "route_label", "empty_return_name", "offroute_return_name", "vehicle_type_name"]);
+const SAME_COLS = new Set(["pickup_name", "delivery_name", "route_label", "empty_return_name", "offroute_return_name", "vehicle_type_name", "document_status"]);
 
 /** Cột chọn từ danh mục -> trường của chuyến */
 const REF_COLS: Record<string, "pickup_location_id" | "delivery_location_id" | "empty_return_location_id" | "offroute_return_location_id" | "vehicle_type_id" | "driver_id"> = {
@@ -232,9 +254,24 @@ const REF_COLS: Record<string, "pickup_location_id" | "delivery_location_id" | "
 };
 const UNIT_OPTIONS = ["trip", "km", "ton"].map((v) => ({ value: v, label: PRICING_UNITS[v] ?? v }));
 
+/** Cấu hình cột đã lưu từ trước khi có cột Đủ chứng từ: chèn cột này ngay sau Mã chuyến thay vì nằm cuối bảng */
+function withDocColumn(order: string[]): string[] {
+  if (!order.length || order.includes("doc_complete")) return order;
+  const i = order.indexOf("shipment_code");
+  return [...order.slice(0, i + 1), "doc_complete", ...order.slice(i + 1)];
+}
+
+/** Cấu hình cột đã lưu từ trước khi có các cột phí hạ / nâng / cược: chèn ngay sau Phí chi hộ thay vì nằm cuối bảng */
+function withFeeColumns(order: string[]): string[] {
+  const add = FEE_COLS.map((c) => c.key).filter((k) => !order.includes(k));
+  const i = order.indexOf("pass_through_fee");
+  if (!order.length || !add.length || i < 0) return order;
+  return [...order.slice(0, i + 1), ...add, ...order.slice(i + 1)];
+}
+
 /** Tuyến đường kèm dòng "Hạ hàng: ..." khi có trường bổ sung "Điểm hạ hàng" */
 function routeWithDropOff(r: ShipmentListRow, d: FieldDef) {
-  const route = r.route_label ?? `${r.pickup_name ?? ""} → ${r.delivery_name ?? ""}`;
+  const route = rowRouteLabel(r);
   const v = formatValue(d, r.custom_fields?.[d.key]);
   if (!v) return route;
   return (
@@ -262,6 +299,7 @@ export function ShipmentGrid({
   canSetOrder = false,
   canAssign = false,
   show3pl = false,
+  feeTypes,
 }: {
   rows: ShipmentListRow[];
   canEdit: boolean;
@@ -281,6 +319,8 @@ export function ShipmentGrid({
   canAssign?: boolean;
   /** Hiện cột Nhà xe 3PL */
   show3pl?: boolean;
+  /** Loại phí dùng khi nhập phí hạ / nâng / cược mới */
+  feeTypes: FeeKindTypes;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -297,11 +337,22 @@ export function ShipmentGrid({
   const [visibility, setVisibility] = useState<VisibilityState>(() =>
     Object.fromEntries((view?.hidden ?? COLS.filter((c) => c.defaultHidden).map((c) => c.key)).map((k) => [k, false])),
   );
-  const [order, setOrder] = useState<ColumnOrderState>(() => view?.order ?? []);
+  const [order, setOrder] = useState<ColumnOrderState>(() => withContainerOrderColumn(withFeeColumns(withDocColumn(view?.order ?? []))));
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? DEFAULT_PINNED }));
   const [rowHeight, setRowHeight] = useState<number | null>(view?.rowHeight ?? null);
   const [dragCol, setDragCol] = useState<string | null>(null);
+  // Tick Đủ chứng từ, nhập phí hạ / nâng / cược: dòng đổi ngay, bảng và số tổng tải lại sau lần lưu cuối (làm liên tiếp nhiều chuyến không phải chờ)
+  const docTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (docTimer.current && clearTimeout(docTimer.current)), []);
+  const docSaved = useCallback(
+    (nr: Pick<ShipmentListRow, "id" | "document_status" | "version"> & Partial<ShipmentListRow>) => {
+      setRows((rs) => rs.map((x) => (x.id === nr.id ? { ...x, ...nr } : x)));
+      if (docTimer.current) clearTimeout(docTimer.current);
+      docTimer.current = setTimeout(() => router.refresh(), 1500);
+    },
+    [router],
+  );
   const resizeRow = useRef<{ y: number; h: number } | null>(null);
   const advFields = useMemo(() => [...SHIPMENT_ADV_FIELDS, ...customAdv], [customAdv]);
   const advConds = useMemo(() => parseConditions(adv, advFields), [adv, advFields]);
@@ -349,8 +400,13 @@ export function ShipmentGrid({
                   </div>
                 );
               if (c.key === "trip_order") return <VehicleOrderCell r={r} editable={canSetOrder} />;
+              if (c.key === "requires_pass_through" || c.key === "requires_loading")
+                return <FeeFlagCell r={r} flag={c.key === "requires_loading" ? "loading" : "pass_through"} editable={canEdit} />;
+              if (c.key === "doc_complete") return <DocCompleteCell r={r} editable={canEdit} onSaved={docSaved} />;
+              if (c.fee) return <FeeCellInput r={r} kind={c.fee.kind} part={c.fee.part} label={c.label.toLowerCase()} types={feeTypes} editable={canEdit} onSaved={docSaved} />;
               // Sửa nhanh số cont, số xe (chọn trong danh mục xe) ngay trên bảng
               if (c.key === "container_no") return <ContainerNoCell r={r} editable={canEdit} />;
+              if (c.key === "container_order_no") return <ContainerOrderCell r={r} editable={canEdit} />;
               if (c.key === "plate_number") return <VehiclePlateCell r={r} editable={canAssign} empty="" className="-ml-1" />;
               // Sửa nhanh ngày, điểm, loại xe, tài xế, ĐVT, số ngày giao, trường bổ sung ngay trên bảng
               if (c.key === "pickup_at" || c.key === "expected_delivery_at") return <ShipmentDateCell r={r} field={c.key} display={c.render(r)} editable={canEdit} />;
@@ -420,12 +476,14 @@ export function ShipmentGrid({
             if (SAME_COLS.has(c.key) && distinctValues(rowMembers(g), (m) => m[c.key as keyof ShipmentListRow]).length <= 1) return c.render(g);
             // Một xe một lượt: số cont, thứ tự xe, số ngày giao chung cả nhóm; cước theo mã chuyến: một đơn giá (chuyến đầu)
             if (GROUP_ONE_COLS.has(c.key) || (PRICE_COLS.has(c.key) && tripPriced(g))) return cellOf(groupHead(g));
-            if (c.edit || c.def || PER_TRIP_COLS.has(c.key) || SAME_COLS.has(c.key)) return <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
+            // Phí hạ / nâng / cược tính theo mã chuyến: chỉ chuyến đầu có phí (hoặc chưa có) thì hiện 1 ô, còn lại từng chuyến
+            if (c.fee && !rowMembers(g).slice(1).some((m) => m.fee_cells?.[c.fee!.kind])) return cellOf(groupHead(g));
+            if (c.fee || c.edit || c.def || PER_TRIP_COLS.has(c.key) || SAME_COLS.has(c.key)) return <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
             return c.render(g);
           },
         };
       }),
-    [canEdit, allCols, canFillDriver, canSetOrder, canAssign, candidates],
+    [canEdit, allCols, canFillDriver, canSetOrder, canAssign, candidates, docSaved, feeTypes],
   );
 
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -487,6 +545,16 @@ export function ShipmentGrid({
     return side
       ? { width: col.getSize(), minWidth: col.getSize(), maxWidth: col.getSize(), position: "sticky", left: col.getStart("left"), zIndex: header ? 30 : 10 }
       : { width: col.getSize(), minWidth: col.getSize(), maxWidth: col.getSize() };
+  }
+  // Sắp xếp theo tình trạng chuyến (trên máy chủ, cả các trang): bấm tiêu đề cột Trạng thái để đổi Tăng → Giảm → Bỏ
+  const statusSort = parseStatusSort(searchParams.get("sx"));
+  function toggleStatusSort() {
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.delete("trang");
+    const next = statusSort === "" ? "tt" : statusSort === "tt" ? "tt-giam" : "";
+    if (next) sp.set("sx", next);
+    else sp.delete("sx");
+    startNav(() => router.push(`${pathname}?${sp.toString()}`, { scroll: false }));
   }
   const tall = rowHeight !== null && rowHeight >= 52;
   const label = (c: Column<GroupedShipmentRow>) => (c.columnDef.meta as { col: Col }).col.label;
@@ -576,7 +644,19 @@ export function ShipmentGrid({
                         dragCol === col.id && "opacity-50",
                       )}
                     >
-                      <span className="block truncate">{c.label}</span>
+                      {c.key === "status" ? (
+                        <button
+                          type="button"
+                          onClick={toggleStatusSort}
+                          title={statusSort === "" ? "Bấm để sắp xếp theo tình trạng chuyến (Nháp → … → Đã đóng)" : statusSort === "tt" ? "Đang xếp Nháp → Đã đóng. Bấm để xếp ngược lại" : "Đang xếp Đã đóng → Nháp. Bấm để bỏ sắp xếp"}
+                          className={cn("inline-flex max-w-full items-center gap-1 hover:text-foreground", statusSort && "text-foreground")}
+                        >
+                          <span className="truncate">{c.label}</span>
+                          {statusSort === "tt" ? <ArrowUp className="size-3.5 shrink-0" /> : statusSort === "tt-giam" ? <ArrowDown className="size-3.5 shrink-0" /> : <ArrowUpDown className="size-3 shrink-0 opacity-40" />}
+                        </button>
+                      ) : (
+                        <span className="block truncate">{c.label}</span>
+                      )}
                       <div
                         onMouseDown={h.getResizeHandler()}
                         onTouchStart={h.getResizeHandler()}

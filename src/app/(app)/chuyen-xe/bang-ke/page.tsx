@@ -38,7 +38,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const templates: StatementTemplate[] = ((tplRes.data ?? []) as { id: string; name: string; scope: string; user_id: string | null; config: unknown }[])
     // Tài khoản khách chỉ dùng mẫu dùng chung do GHA lập
     .filter((t) => t.scope === "system" || (!portal && t.user_id === me.id))
-    .map((t) => ({ id: t.id, name: t.name, shared: t.scope === "system", config: parseStatementConfig(t.config, data.catalog) }));
+    .map((t) => ({ id: t.id, name: t.name, shared: t.scope === "system", config: parseStatementConfig(t.config, data.catalog) }))
+    // Tài khoản khách không thấy mẫu GHA gắn riêng cho khách hàng khác
+    .filter((t) => !portal || !t.config.customerId || customers.some((c) => c.id === t.config.customerId));
 
   return (
     <>

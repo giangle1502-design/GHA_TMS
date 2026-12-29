@@ -112,6 +112,52 @@ export async function deletePaymentForm(id: string): Promise<ActionResult> {
   }, "Đã xóa phiếu.");
 }
 
+const paidSchema = z.object({
+  id: z.string().uuid(),
+  paid: z.boolean(),
+  date: ymd,
+  note: z.string().max(500).default(""),
+  /** Đồng thời đánh dấu các hóa đơn mua vào / khoản chi ngoài chuyến của phiếu là đã trả */
+  markItems: z.boolean().default(true),
+});
+
+/** Xác nhận (hoặc hủy xác nhận) phiếu đề nghị đã được thanh toán, kèm ngày thanh toán */
+export async function setPaymentFormPaid(input: z.input<typeof paidSchema>): Promise<ActionResult> {
+  return runAction(
+    async () => {
+      await requirePermission("overhead.update");
+      const p = paidSchema.safeParse(input);
+      if (!p.success) throw new ActionError(zodMessageVi(p.error, { date: "Ngày thanh toán", note: "Ghi chú thanh toán" }));
+      const d = p.data;
+      const supabase = await createClient();
+      const { data, error } = await supabase
+        .from("payment_request_forms")
+        .update(d.paid ? { payment_status: "paid", paid_date: d.date, paid_note: nul(d.note) } : { payment_status: "unpaid", paid_date: null, paid_note: null })
+        .eq("id", d.id)
+        .select("id, overhead_ids, invoice_ids")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new ActionError("Không tìm thấy phiếu hoặc bạn không có quyền sửa phiếu này.");
+      if (d.paid && d.markItems) {
+        const inv = (data.invoice_ids ?? []) as string[];
+        const ovh = (data.overhead_ids ?? []) as string[];
+        if (inv.length) {
+          const r = await supabase.from("tax_invoices").update({ payment_status: "paid", paid_date: d.date }).eq("direction", "purchase").eq("payment_status", "unpaid").in("id", inv);
+          if (r.error) throw r.error;
+          revalidatePath("/so-hoa-don");
+        }
+        if (ovh.length) {
+          const r = await supabase.from("overhead_expenses").update({ payment_status: "paid", paid_date: d.date }).eq("payment_status", "unpaid").in("id", ovh);
+          if (r.error) throw r.error;
+          revalidatePath("/chi-phi-ngoai");
+        }
+      }
+      revalidatePath("/in-phieu");
+    },
+    input.paid ? "Đã xác nhận phiếu đã thanh toán." : "Đã chuyển phiếu về Chưa thanh toán.",
+  );
+}
+
 export type OverheadPick = {
   id: string;
   code: string;

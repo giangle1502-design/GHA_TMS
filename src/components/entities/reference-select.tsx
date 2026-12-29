@@ -1,29 +1,19 @@
 "use client";
-import { useEffect, useRef, useState, useTransition } from "react";
-import { Check, ChevronsUpDown, Loader2, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronsUpDown, Loader2, Pencil, Plus, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ENTITIES } from "@/lib/entities/definitions";
-import { getEntityMeta, searchReferences, type RefOption } from "@/lib/entities/actions";
-import type { CustomFieldRow } from "@/lib/entities/types";
-import type { EntityAccess } from "@/lib/entities/access";
+import { searchReferences, type RefOption } from "@/lib/entities/actions";
+import { invalidateRefs, loadMeta, useRefSearch, type RefMeta } from "./ref-store";
 import { EntityFormDialog } from "./entity-form-dialog";
+import { useRefItemActions } from "./ref-item-actions";
 
-type Meta = { customRows: CustomFieldRow[]; access: EntityAccess };
-const metaCache = new Map<string, Promise<Meta | null>>();
-function loadMeta(refKey: string) {
-  if (!metaCache.has(refKey)) {
-    metaCache.set(
-      refKey,
-      getEntityMeta(refKey).then((r) => (r.ok && r.data ? r.data : null)),
-    );
-  }
-  return metaCache.get(refKey)!;
-}
+/** Ô Điểm giao: các điểm giao của khách hàng đang chọn đứng đầu danh sách (GHA 9046) */
+export const DELIVERY_PREFER = { col: "customer_id", label: "Điểm giao của khách hàng", otherLabel: "Địa điểm khác" };
 
-/** Bộ nhớ tạm kết quả tìm kiếm của các ô chọn (theo danh mục + từ khóa), sống trong phiên trình duyệt */
-const refCache = new Map<string, RefOption[]>();
+export { loadMeta };
 
 /**
  * Hiện đủ nhãn, tự xuống dòng (không cắt "…").
@@ -51,6 +41,8 @@ export function ReferenceSelect({
   allowQuickCreate = true,
   where,
   quickDefaults,
+  prefer,
+  placeholder,
 }: {
   id?: string;
   refKey: string;
@@ -64,14 +56,17 @@ export function ReferenceSelect({
   where?: Record<string, string>;
   /** Giá trị điền sẵn khi bấm Thêm mới */
   quickDefaults?: Record<string, unknown>;
+  /** Đưa các dòng có cột = giá trị lên đầu danh sách (VD điểm giao của khách hàng đang chọn) */
+  prefer?: { col: string; value: string; label: string; otherLabel: string };
+  /** Chữ hiện khi chưa chọn */
+  placeholder?: string;
 }) {
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<RefOption[]>([]);
+  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, where, prefer });
   const [label, setLabel] = useState(initialLabel ?? "");
-  const [loading, startLoading] = useTransition();
-  const [meta, setMeta] = useState<Meta | null>(null);
+  const [meta, setMeta] = useState<RefMeta | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -93,29 +88,14 @@ export function ReferenceSelect({
   }, [value, label, refKey]);
 
   useEffect(() => {
-    if (allowQuickCreate && entity?.quickFields && !disabled) loadMeta(refKey).then(setMeta);
-  }, [allowQuickCreate, entity, disabled, refKey]);
-
-  function search(term: string) {
-    // Hiện ngay kết quả đã tìm trước đó (trong phiên), rồi cập nhật lại từ máy chủ
-    const key = `${refKey}|${JSON.stringify(where ?? {})}|${term.trim().toLowerCase()}|${value}`;
-    const hit = refCache.get(key);
-    if (hit) setOptions(hit);
-    startLoading(async () => {
-      const r = await searchReferences(refKey, term, value ? [value] : [], where ?? {});
-      if (r.ok) {
-        const data = r.data ?? [];
-        if (refCache.size > 300) refCache.clear();
-        refCache.set(key, data);
-        setOptions(data);
-      }
-    });
-  }
+    // Quyền thêm / sửa / xóa ngay trong ô chọn
+    if (entity && !disabled) loadMeta(refKey).then(setMeta);
+  }, [entity, disabled, refKey]);
 
   function onOpenChange(next: boolean) {
     setOpen(next);
     if (next) {
-      search(q);
+      search(q, true);
     }
   }
 
@@ -130,9 +110,30 @@ export function ReferenceSelect({
     labelFor.current = o?.value ?? "";
     onChange(o?.value ?? "", o?.label ?? "");
     setOpen(false);
+    // Mở lại ô thì hiện đủ danh sách, không giữ chữ vừa tìm
+    setQ("");
   }
 
   const canQuick = allowQuickCreate && entity?.quickFields && meta?.access.create;
+  // Nút Sửa / Xóa cạnh từng mục (quy tắc của LE: mục tạo sai sửa/xóa ngay tại chỗ)
+  const itemActs = useRefItemActions({
+    refKey,
+    meta: allowQuickCreate ? meta : null,
+    beforeOpen: () => setOpen(false),
+    onEdited: (id, newLabel) => {
+      invalidateRefs(refKey);
+      setOptions((xs) => xs.map((o) => (o.value === id ? { ...o, label: newLabel } : o)));
+      if (id === value) {
+        setLabel(newLabel);
+        onChange(id, newLabel);
+      }
+    },
+    onRemoved: (id) => {
+      invalidateRefs(refKey);
+      setOptions((xs) => xs.filter((o) => o.value !== id));
+      if (id === value) pick(null);
+    },
+  });
 
   return (
     <div className="flex gap-1">
@@ -149,7 +150,7 @@ export function ReferenceSelect({
           >
             {/* Tên dài (VD tên công ty + địa chỉ) xuống tối đa 2 dòng; rê chuột xem đủ */}
             <span className="line-clamp-2 min-w-0 break-words leading-snug" title={value && label ? label : undefined}>
-              {value ? label || "Đang tải…" : `Chọn ${entity?.singular ?? ""}`}
+              {value ? label || "Đang tải…" : (placeholder ?? `Chọn ${entity?.singular ?? ""}`)}
             </span>
             <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
           </button>
@@ -173,19 +174,26 @@ export function ReferenceSelect({
                 {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : allowQuickCreate && entity?.quickFields ? " Bạn chưa có quyền thêm mới, nhờ quản trị viên tạo trong danh mục." : ""}
               </li>
             ) : null}
-            {options.map((o) => (
+            {options.map((o, i) => (
               <li key={o.value}>
+                {o.group && o.group !== options[i - 1]?.group ? (
+                  <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
+                ) : null}
+                <div className={cn("group/opt flex items-start rounded hover:bg-accent", o.value === value && "bg-accent/60")}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={o.value === value}
                   onClick={() => pick(o)}
                   title={o.label}
-                  className={cn("flex w-full items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-accent", o.value === value && "bg-accent/60")}
+                  className="flex min-w-0 flex-1 items-start gap-2 rounded px-2 py-1.5 text-left"
                 >
                   <Check className={cn("mt-0.5 size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
+                  {o.code ? <span className="shrink-0 rounded border border-primary/40 bg-primary/5 px-1.5 text-xs font-semibold text-primary">{o.code}</span> : null}
                   <OptionLabel label={o.label} />
                 </button>
+                {itemActs.itemButtons(o)}
+                </div>
               </li>
             ))}
           </ul>
@@ -205,6 +213,17 @@ export function ReferenceSelect({
           ) : null}
         </PopoverContent>
       </Popover>
+      {value && !disabled && itemActs.canEdit ? (
+        <button
+          type="button"
+          onClick={() => itemActs.openEdit({ value, label })}
+          className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-card text-muted-foreground hover:text-foreground"
+          aria-label={`Sửa ${entity?.singular ?? ""} đang chọn`}
+          title={`Sửa ${entity?.singular ?? ""} đang chọn`}
+        >
+          <Pencil className="size-4" />
+        </button>
+      ) : null}
       {value && !disabled ? (
         <button
           type="button"
@@ -240,9 +259,13 @@ export function ReferenceSelect({
               ? { ...(quickDefaults ?? {}), ...(q.trim() ? { [entity.quickFields?.[0] ?? entity.labelCols[0]]: q.trim() } : {}) }
               : undefined
           }
-          onSaved={(res) => pick({ value: res.id, label: res.label })}
+          onSaved={(res) => {
+            invalidateRefs(refKey);
+            pick({ value: res.id, label: res.label });
+          }}
         />
       ) : null}
+      {itemActs.dialogs}
     </div>
   );
 }

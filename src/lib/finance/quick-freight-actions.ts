@@ -31,6 +31,9 @@ export type QuickFreight = {
   fuelAmount: number;
   /** Đã lập công nợ phải thu: không sửa giá, phí thu khách */
   billed: boolean;
+  /** Không tính tiền khách (SQL 9062; CSDL chưa nâng cấp = false) */
+  noCharge: boolean;
+  noChargeReason: string | null;
   canEditFees: boolean;
   /** Trọng lượng chuyến (tấn) từ mã hàng × số lượng; null = chưa quy ra kg được */
   tons: number | null;
@@ -68,7 +71,7 @@ export async function loadQuickFreight(shipmentId: string, opts: { carrier?: boo
     // Chi phí 3PL: chỉ người xem được nhà xe 3PL (tài khoản khách hàng không có quyền này)
     const canSeeCarrier = has("carriers.view") && ["dispatch.view", "receivables.view", "reports.view", "expenses.view"].some(has);
     const supabase = await createClient();
-    const [rowRes, extraRes, feeRes, docRes, carrierRes, payRes, lockRes, itemRes] = await Promise.all([
+    const [rowRes, extraRes, feeRes, docRes, carrierRes, payRes, lockRes, itemRes, ncRes] = await Promise.all([
       supabase
         .from("shipment_list")
         .select("id, shipment_code, status, version, customer_name, route_label, pickup_name, delivery_name, pickup_at, unit_price, pricing_unit, quantity, surcharge_amount, fuel_support_rate, fuel_support_base, fuel_support_amount")
@@ -89,7 +92,10 @@ export async function loadQuickFreight(shipmentId: string, opts: { carrier?: boo
         : Promise.resolve({ data: null, error: null }),
       supabase.rpc("shipment_edit_status", { p_shipment_id: shipmentId }),
       supabase.from("shipment_items").select("quantity, unit, weight_kg").eq("shipment_id", shipmentId),
+      // Không tính tiền khách (9062; CSDL chưa nâng cấp thì bỏ qua)
+      supabase.from("shipments").select("no_charge, no_charge_reason").eq("id", shipmentId).maybeSingle(),
     ]);
+    const nc = (ncRes.error ? null : ncRes.data) as { no_charge: boolean | null; no_charge_reason: string | null } | null;
     for (const r of [rowRes, extraRes, feeRes, carrierRes]) if (r.error) throw r.error;
     const s = rowRes.data as Record<string, unknown> | null;
     const x = extraRes.data as unknown as {
@@ -157,6 +163,8 @@ export async function loadQuickFreight(shipmentId: string, opts: { carrier?: boo
       fuelBase: (s.fuel_support_base as string | null) ?? null,
       fuelAmount: Number(s.fuel_support_amount ?? 0),
       billed: Boolean(x.receivable_id),
+      noCharge: Boolean(nc?.no_charge),
+      noChargeReason: nc?.no_charge_reason ?? null,
       canEditFees: canUpdate && status !== "cancelled" && !x.receivable_id,
       tons,
       itemsNoWeight,

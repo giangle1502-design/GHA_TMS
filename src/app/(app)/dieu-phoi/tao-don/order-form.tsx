@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Ban, Copy, X, Loader2, Plus, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { DeliveryPointFields } from "@/components/entities/delivery-point-fields";
 import { ReferenceSelect } from "@/components/entities/reference-select";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { VehicleDayConflict, type VehicleDayState } from "@/components/dispatch/vehicle-day-conflict";
@@ -24,11 +25,15 @@ import { PRICING_UNITS } from "@/lib/status";
 import { VehicleSourcePicker, type VehicleSource } from "@/components/dispatch/vehicle-source-picker";
 import { setStockTarget, type StockTargetOptions } from "@/lib/inventory/actions";
 import { StockTargetSelect } from "@/components/inventory/stock-target-select";
+import { derivedStockLabel, isGhaStockPlace } from "@/lib/inventory/gha-location";
 import { createOrder, customerDefaultPayer, quoteShipment, updateOrderFull, vehicleDefaultDriver, type QuoteResult } from "../actions";
 import { shipmentStatus } from "@/lib/status";
 import { normalizeContainerNo } from "@/lib/shipment-container";
 import { containerCheckOk } from "@/lib/paste-orders";
 import { cn } from "@/lib/utils";
+import { NoteImageFill, type NoteFill } from "./note-image-fill";
+import { searchReferences } from "@/lib/entities/actions";
+import { isPortName } from "@/lib/port";
 
 type Row = {
   key: number;
@@ -278,6 +283,7 @@ export function OrderForm({
   canCreate = true,
   canCancelTrips = false,
   closeHref,
+  returnTo,
   podPhotoDefault = true,
   duplicateOf,
   stock,
@@ -302,6 +308,8 @@ export function OrderForm({
   canCancelTrips?: boolean;
   /** Nút Đóng: quay lại trang trước (không lưu) */
   closeHref?: string;
+  /** Sửa đơn mở từ Điều phối: lưu xong quay về trang này (giữ bộ lọc) thay vì trang đơn hàng */
+  returnTo?: string;
   canCreatePriceList: boolean;
   /** Trường bổ sung do người dùng tự thêm cho đơn hàng / chuyến */
   orderFields: FieldDef[];
@@ -330,6 +338,8 @@ export function OrderForm({
   };
   const [orderDate, setOrderDate] = useState(edit?.orderDate ?? todayVN());
   const [notes, setNotes] = useState(edit?.notes ?? "");
+  /** Số đơn hàng / số phiếu của khách đọc từ ảnh biên bản giao hàng (lưu vào đơn khi tạo) */
+  const [refs, setRefs] = useState({ refNo: "", voucherNo: "" });
   /** Lưu ô Kho GHA của từng chuyến sau khi lưu đơn (ids: id chuyến theo thứ tự dòng); lỗi chỉ cảnh báo vì đơn đã lưu */
   const saveStock = async (ids: (string | undefined)[]) => {
     if (!stock) return;
@@ -445,7 +455,7 @@ export function OrderForm({
       const extra = [r.data.created ? `thêm ${r.data.created} chuyến` : "", r.data.cancelled ? `hủy ${r.data.cancelled} chuyến` : ""].filter(Boolean).join(", ");
       toast.success(`Đã lưu đơn ${e.code}${extra ? ` (${extra})` : ""}.`);
       if (r.data.warning) toast.warning(r.data.warning, { duration: 15000 });
-      router.push(`/dieu-phoi/don-hang/${e.id}`);
+      router.push(returnTo ?? `/dieu-phoi/don-hang/${e.id}`);
       router.refresh();
     });
   }
@@ -462,6 +472,8 @@ export function OrderForm({
         payerCustomerId: payer.id,
         orderDate,
         notes,
+        refNo: order ? undefined : refs.refNo || undefined,
+        voucherNo: order ? undefined : refs.voucherNo || undefined,
         custom: orderCustom,
         shipments: rows.map((s) => ({
           ...shipmentPayload(s),
@@ -487,8 +499,46 @@ export function OrderForm({
     });
   }
 
+  /** Điền form từ ảnh biên bản giao hàng: khách, ngày, ghi chú, chuyến đầu tiên (điểm giao, hàng hóa) */
+  function fillFromNote({ note, match, summary }: NoteFill) {
+    if (match.customer && !lockedHeader) pickCustomer(match.customer.id, match.customer.label);
+    if (note.date) setOrderDate(note.date);
+    if (summary) setNotes(summary);
+    setRefs({ refNo: note.orderNo, voucherNo: note.voucherNo });
+    const items = note.items.map((it) => {
+      const p = match.products[it.code];
+      return newItem({
+        item_code: p?.code ?? it.code,
+        item_name: p?.name ?? it.name,
+        unit: p?.unit || it.unit,
+        quantity: it.quantity === null ? "" : String(it.quantity),
+        bag_count: it.bags === null ? "" : String(it.bags),
+      });
+    });
+    setRows((rs) =>
+      rs.map((r, i) =>
+        i === 0
+          ? {
+              ...r,
+              ...(note.date ? { pickupAt: note.date, expectedDeliveryAt: note.date } : {}),
+              deliveryLocationId: match.autoLocationId ?? "",
+              priceListId: "",
+              ...(items.length ? { items } : {}),
+            }
+          : r,
+      ),
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {order || edit ? null : (
+        <NoteImageFill
+          onFill={fillFromNote}
+          pickedLocationId={rows[0]?.deliveryLocationId ?? ""}
+          onPickLocation={(id) => rows[0] && update(rows[0].key, { deliveryLocationId: id, priceListId: "" })}
+        />
+      )}
       {order ? null : (
         <Card>
           <CardHeader>
@@ -699,6 +749,59 @@ function ShipmentEditor({
       ...patch,
       ...(keep && !row.billed ? { priceMode: "quote" as const } : {}),
     });
+
+  // Điểm nhận là CẢNG: hàng lấy từ cảng thường có phí chi hộ (nâng cont, lưu bãi...) → nhắc tick "Có chi hộ".
+  // Chuyến mới (kể cả dán Excel, nhập COST CONT, đọc ảnh) tự tick sẵn một lần cho mỗi điểm nhận; bỏ tick được.
+  const [portOf, setPortOf] = useState<{ id: string; port: boolean }>({ id: "", port: false });
+  const pickupIsPort = Boolean(row.pickupLocationId) && portOf.id === row.pickupLocationId && portOf.port;
+  const autoPortTick = useRef("");
+  useEffect(() => {
+    const pid = row.pickupLocationId;
+    if (!pid) return;
+    let alive = true;
+    searchReferences("locations", "", [pid]).then((r) => {
+      if (alive && r.ok) setPortOf({ id: pid, port: isPortName(r.data?.find((o) => o.value === pid)?.label) });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [row.pickupLocationId]);
+  // Điểm nhận / điểm giao là BÃI XE GHA: tự nhập kho (giao tới bãi) / xuất kho (lấy ở bãi) → nhắc chọn GHA1 / GHA2
+  const [ghaPlace, setGhaPlace] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!stockBins) return;
+    const ids = [row.pickupLocationId, row.deliveryLocationId].filter(Boolean);
+    if (!ids.length) return;
+    let alive = true;
+    searchReferences("locations", "", ids).then((r) => {
+      if (!alive || !r.ok) return;
+      const m: Record<string, boolean> = {};
+      for (const id of ids) m[id] = isGhaStockPlace(r.data?.find((o) => o.value === id)?.label);
+      setGhaPlace((p) => ({ ...p, ...m }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [stockBins, row.pickupLocationId, row.deliveryLocationId]);
+  const pickupGha = Boolean(row.pickupLocationId && ghaPlace[row.pickupLocationId]);
+  const deliveryGha = Boolean(row.deliveryLocationId && ghaPlace[row.deliveryLocationId]);
+  const ghaKind: "receipt" | "issue" | null = deliveryGha && !pickupGha ? "receipt" : pickupGha && !deliveryGha ? "issue" : null;
+  const stockVal = row.stock ?? "";
+  const stockWarn: string | null = !stockBins || !ghaKind || stockVal === "none" || new RegExp(`^${ghaKind}:.+`).test(stockVal)
+    ? null
+    : /^(receipt|issue):.+/.test(stockVal)
+      ? ghaKind === "receipt"
+        ? "Điểm giao là bãi xe GHA nhưng ô Kho GHA đang chọn Xuất: kiểm tra lại (giao tới bãi = Nhập kho)."
+        : "Điểm nhận là bãi xe GHA nhưng ô Kho GHA đang chọn Nhập: kiểm tra lại (lấy ở bãi = Xuất kho)."
+      : ghaKind === "receipt"
+        ? "Điểm giao là bãi xe GHA: chọn Nhập vào GHA1 hoặc GHA2 để cộng tồn kho."
+        : "Điểm nhận là bãi xe GHA: chọn Xuất từ GHA1 hoặc GHA2 để trừ tồn kho.";
+
+  useEffect(() => {
+    if (!pickupIsPort || row.id || autoPortTick.current === row.pickupLocationId) return;
+    autoPortTick.current = row.pickupLocationId;
+    if (!row.requiresPassThrough) onChange({ requiresPassThrough: true });
+  }, [pickupIsPort, row.id, row.pickupLocationId, row.requiresPassThrough, onChange]);
 
   useEffect(() => {
     if (!canQuote) return;
@@ -923,13 +1026,39 @@ function ShipmentEditor({
               <div className="space-y-1 lg:col-span-2">
                 <SysLabel s={sSys} k="pickup_location_id" htmlFor={id("pickup")} suffix=" *">Điểm nhận</SysLabel>
                 <ReferenceSelect id={id("pickup")} refKey="locations" value={row.pickupLocationId} onChange={(v) => routeChange({ pickupLocationId: v, priceListId: "" })} />
+                {pickupIsPort ? (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    {row.requiresPassThrough ? (
+                      <span>
+                        <b>Lấy hàng từ cảng:</b> đã tick “Có chi hộ”. Nhớ nhập phí chi hộ (nâng cont, lưu bãi…); chưa nhập thì chuyến hiện ở trang Phí chưa nhập.
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          <b>Lấy hàng từ cảng:</b> thường có phí chi hộ (nâng cont, lưu bãi…). Nhớ tick “Có chi hộ”.
+                        </span>
+                        <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => onChange({ requiresPassThrough: true })}>
+                          Tick Có chi hộ
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ),
             delivery_location_id: (
-              <div className="space-y-1 lg:col-span-2">
-                <SysLabel s={sSys} k="delivery_location_id" htmlFor={id("delivery")} suffix=" *">Điểm giao</SysLabel>
-                <ReferenceSelect id={id("delivery")} refKey="locations" value={row.deliveryLocationId} onChange={(v) => routeChange({ deliveryLocationId: v, priceListId: "" })} />
-              </div>
+              <DeliveryPointFields
+                idPrefix={id("delivery")}
+                customerId={customerId}
+                value={row.deliveryLocationId}
+                onChange={(v) => routeChange({ deliveryLocationId: v, priceListId: "" })}
+                label={<SysLabel s={sSys} k="delivery_location_id" htmlFor={id("delivery")} suffix=" *">Điểm giao</SysLabel>}
+                codeClassName="space-y-1 lg:col-span-2"
+                className="space-y-1 lg:col-span-2"
+              />
             ),
             empty_return_location_id: (
               <div className="space-y-1 lg:col-span-2">
@@ -1078,7 +1207,7 @@ function ShipmentEditor({
             idPrefix={`s${row.key}-it-`}
             headerExtra={
               stockBins ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Label htmlFor={`s${row.key}-stock`} className="text-sm whitespace-nowrap">
                     Kho GHA
                   </Label>
@@ -1088,8 +1217,18 @@ function ShipmentEditor({
                     bins={stockBins}
                     value={row.stock ?? ""}
                     onChange={(v) => onChange({ stock: v })}
-                    emptyLabel="Không chọn (theo địa điểm)"
+                    emptyLabel={ghaKind ? derivedStockLabel(ghaKind) + " (chưa chọn vị trí)" : "Không chọn (theo địa điểm)"}
                   />
+                  {stockWarn && ghaKind ? (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                      <span>{stockWarn}</span>
+                      {stockBins.map((b) => (
+                        <Button key={b.id} type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => onChange({ stock: `${ghaKind}:${b.id}` })}>
+                          {ghaKind === "receipt" ? "Nhập vào" : "Xuất từ"} {b.label}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null
             }

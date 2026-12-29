@@ -1,4 +1,5 @@
 import type { AdvField } from "@/lib/advanced-filter";
+import type { FeeCells } from "@/lib/shipment-fee-cells";
 import { DOCUMENT_STATUS, PRICING_UNITS, SETTLEMENT_STATUS, SHIPMENT_STATUS, TRIP_APPROVAL_STATUS } from "@/lib/status";
 
 /** Một dòng của view public.shipment_list */
@@ -17,6 +18,8 @@ export type ShipmentListRow = {
   pickup_name: string | null;
   delivery_location_id: string;
   delivery_name: string | null;
+  /** Mã giao hàng của điểm giao (SQL 9071) */
+  delivery_code?: string | null;
   vehicle_type_id: string | null;
   vehicle_type_name: string | null;
   vehicle_id: string | null;
@@ -47,6 +50,8 @@ export type ShipmentListRow = {
   vehicle_day_order?: number | null;
   /** Số cont của chuyến (shipments.container_no), gắn thêm khi tải trang Điều phối / Quản lý chuyến */
   container_no?: string | null;
+  /** Lệnh lấy cont (shipments.container_order_no, SQL 9069), gắn thêm cùng số cont */
+  container_order_no?: string | null;
   /** Số ngày giao điều phối nhập (trống = 1 ngày hoặc theo ngày giao dự kiến); work_days = số ngày công tính được */
   delivery_days?: number | null;
   work_days?: number | null;
@@ -69,6 +74,8 @@ export type ShipmentListRow = {
   declaration_fee?: number;
   loading_fee?: number;
   other_fee?: number;
+  /** Phí hạ / nâng / cược và số hóa đơn từng phí (gắn thêm ở Quản lý chuyến) */
+  fee_cells?: FeeCells;
   /** Lập kế hoạch (0045): tuyến đường "Điểm nhận → Điểm giao", thứ tự chuyến, hạ rỗng, kế hoạch gốc, SĐT */
   route_label?: string | null;
   trip_order?: number | null;
@@ -82,9 +89,16 @@ export type ShipmentListRow = {
   delivery_phone?: string | null;
   /** Nhà xe 3PL của chuyến (SQL 9018): ghi ở chuyến hoặc theo xe/tài xế 3PL; trống với người không xem được 3PL */
   carrier_supplier_id?: string | null;
+  /** Tick "Có chi phí bốc xếp" (gắn thêm ở Điều phối / Quản lý chuyến) */
+  requires_loading?: boolean;
+  /** Tick "Có chi hộ" */
+  requires_pass_through?: boolean;
   carrier_name?: string | null;
   /** Các chuyến (của nhiều đơn) đi chung một xe, cùng lượt: cùng giá trị = gộp 1 dòng (SQL 9032, 9035) */
   load_group_id?: string | null;
+  /** Không tính tiền khách (chuyến lỗi do GHA, SQL 9062): cước + phí thu khách = 0, chi phí giữ nguyên */
+  no_charge?: boolean | null;
+  no_charge_reason?: string | null;
   /** Lời/lỗ (view shipment_profit, ghép ở trang khi người xem có quyền chi phí/báo cáo) */
   trip_cost?: number | null;
   vehicle_cost?: number | null;

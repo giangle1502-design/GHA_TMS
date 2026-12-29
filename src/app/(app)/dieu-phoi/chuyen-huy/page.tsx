@@ -5,6 +5,7 @@ import { requirePagePermission } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysYMD, formatDate, formatDateTime, todayVN } from "@/lib/format";
 import { SHIPMENT_ADV_FIELDS, type ShipmentListRow } from "@/lib/shipments";
+import { attachContainerNo } from "@/lib/shipment-container";
 import { isUuid } from "@/lib/entities/record";
 import { loadTableView } from "@/lib/entities/server";
 import { advRefLabels, applyShipmentFilters, parseShipmentFilters, shipmentCustomFields } from "@/lib/shipments-query";
@@ -54,7 +55,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     advRefLabels(supabase, f.adv, advFields),
   ]);
   if (listRes.error) throw listRes.error;
-  const rows = (listRes.data ?? []) as ShipmentListRow[];
+  const rows = await attachContainerNo(supabase, (listRes.data ?? []) as ShipmentListRow[]);
 
   // Lý do hủy, lúc hủy, người hủy (đọc thẳng bảng chuyến, theo lô)
   type CancelInfo = { id: string; cancel_reason: string | null; cancelled_at: string | null; cancelled_by: string | null };

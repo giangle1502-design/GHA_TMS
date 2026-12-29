@@ -2,7 +2,7 @@
 // shipments.load_group_id (SQL 9032, 9035). Điều phối, Quản lý chuyến, bảng kê gộp các chuyến này thành 1 dòng.
 // Dùng chung cho máy chủ và trình duyệt nên KHÔNG đặt "use client" / "server-only" ở đây.
 import type { ShipmentListRow } from "@/lib/shipments";
-import type { StatementColumn, StatementRow } from "@/lib/freight-statement";
+import { deliveryWithCode, statementRouteLabel, type StatementColumn, type StatementRow } from "@/lib/freight-statement";
 
 /** Dòng trên bảng: dòng gộp có group_rows = các chuyến trong nhóm (chuyến đầu là chuyến đại diện) */
 export type GroupedShipmentRow = ShipmentListRow & { group_rows?: ShipmentListRow[] };
@@ -39,6 +39,7 @@ const JOIN_KEYS: { key: keyof ShipmentListRow; sep: string }[] = [
   { key: "empty_return_name", sep: " + " },
   { key: "offroute_return_name", sep: " + " },
   { key: "container_no", sep: ", " },
+  { key: "container_order_no", sep: ", " },
   { key: "notes", sep: "; " },
 ];
 
@@ -54,6 +55,16 @@ export function distinctValues<T>(list: T[], get: (r: T) => unknown): string[] {
     if (!out.includes(s)) out.push(s);
   }
   return out;
+}
+
+/** Điểm giao kèm Mã giao hàng; dòng ghép chung xe nối các điểm khác nhau của nhóm */
+export function rowDeliveryLabel(r: GroupedShipmentRow): string {
+  return distinctValues(r.group_rows ?? [r], (m) => deliveryWithCode(m.delivery_name, m.delivery_code)).join(" + ");
+}
+
+/** Tuyến đường "Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng"; dòng ghép chung xe nối tuyến của từng chuyến */
+export function rowRouteLabel(r: GroupedShipmentRow): string {
+  return distinctValues(r.group_rows ?? [r], (m) => statementRouteLabel(m)).join(" + ");
 }
 
 /** Gộp các chuyến của một nhóm xe thành 1 dòng (chuyến đầu làm đại diện: id, xe, tài xế, trạng thái) */
@@ -200,13 +211,26 @@ export function mergeStatementGroups(
       const kind = kindOf.get(k) ?? (k.startsWith("fee_") ? "money" : "text");
       const nums = vals.filter((v): v is number => typeof v === "number");
       const distinct = [...new Set(vals.filter((v) => v !== null && v !== "").map(String))];
-      if (k === "quantity") cells[k] = nums.length ? (perTrip ? Math.max(...nums) : nums.reduce((a, v) => a + v, 0)) : null;
+      // Xe ghép: cả nhóm là một chuyến (cước tính theo mã chuyến)
+      if (k === "trip_count") cells[k] = 1;
+      else if (k === "quantity") cells[k] = nums.length ? (perTrip ? Math.max(...nums) : nums.reduce((a, v) => a + v, 0)) : null;
       else if (k === "unit_price") cells[k] = perTrip ? nums.reduce((a, v) => a + v, 0) : distinct.length === 1 ? vals.find((v) => v !== null) ?? null : null;
       else if (kind === "money" || (kind === "number" && nums.length === vals.filter((v) => v !== null && v !== "").length && nums.length > 0))
         cells[k] = nums.length ? nums.reduce((a, v) => a + v, 0) : null;
       else if (kind === "percent" || kind === "price") cells[k] = distinct.length === 1 ? vals.find((v) => v !== null) ?? null : null;
       else if (kind === "index") cells[k] = vals[0];
-      else cells[k] = distinct.length ? distinct.join(k === "shipment_code" || k === "order_code" ? " + " : k === "notes" || k === "invoice_info" ? "; " : ", ") : null;
+      else cells[k] = distinct.length ? distinct.join(k === "shipment_code" || k === "order_code" ? " + " : k === "goods_detail" ? "\n" : k === "notes" || k === "trip_notes" || k === "invoice_info" ? "; " : ", ") : null;
+    }
+    // Xe ghép: cột Số hóa đơn gộp các dòng "Số hóa đơn hạ: ..." của mọi đơn, bỏ dòng trùng
+    if (keys.has("invoice_refs")) {
+      const lines = [...new Set(list.flatMap((x) => String(x.cells.invoice_refs ?? "").split("\n")).filter(Boolean))];
+      cells.invoice_refs = lines.join("\n") || null;
+    }
+    // Xe ghép: cột Mã hàng chỉ giữ một dòng "Số lượng tổng" (cộng cả nhóm), rồi từng mã hàng của các đơn
+    if (typeof cells.goods_detail === "string") {
+      const lines = cells.goods_detail.split("\n").filter((l) => l && !l.startsWith("Số lượng tổng:"));
+      const kg = typeof cells.goods_tons === "number" ? cells.goods_tons : null;
+      cells.goods_detail = [kg !== null ? `Số lượng tổng: ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 }).format(kg)} KG` : null, ...lines].filter(Boolean).join("\n") || null;
     }
     out.push({ id: list[0].id, cells });
   }

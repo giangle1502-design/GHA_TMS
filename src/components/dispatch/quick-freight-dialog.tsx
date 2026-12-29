@@ -6,7 +6,7 @@ import { BellRing, CircleDollarSign, ClipboardList, Loader2, Lock, Receipt, Tags
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { FeesEditor, countFeeFiles, feeTotals, feesPayload, newFee, numText, uploadFeeFiles, useFeeCatalog, type FeeFiles, type FeeLine } from "@/app/(app)/dieu-phoi/tao-don/fees-editor";
+import { FeesEditor, type FeeGroupRole, countFeeFiles, feeTotals, feesPayload, newFee, numText, uploadFeeFiles, useFeeCatalog, type FeeFiles, type FeeLine } from "@/app/(app)/dieu-phoi/tao-don/fees-editor";
 import { saveShipmentFees } from "@/app/(app)/dieu-phoi/actions";
 import { CarrierCostsDialog } from "@/components/finance/carrier-dialogs";
 import { PricePanel } from "@/components/pricing/price-panel";
@@ -17,6 +17,8 @@ import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { PRICING_UNITS } from "@/lib/status";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { cn } from "@/lib/utils";
+import { NoChargeButton } from "@/components/dispatch/no-charge-dialog";
+import { ShipmentInputCell } from "@/components/shipments/quick-cells";
 
 type Price = { unitPrice: string; fuelRate: string; surcharge: string };
 type Tab = "customer" | "price" | "carrier";
@@ -91,22 +93,35 @@ export function PricePickButton({ row, onSaved, className }: { row: ShipmentList
 
 /** Ô Đơn giá cước trên bảng Điều phối: số (· % dầu) + nút bảng giá */
 export function FreightPriceCell({ row, editable }: { row: ShipmentListRow; editable: boolean }) {
-  // Giá vừa lưu ở khung Nhập cước: dùng tới khi trang tải lại dữ liệu mới hơn
+  // Giá vừa lưu ở khung Nhập cước / ô gõ: dùng tới khi trang tải lại dữ liệu mới hơn
   const [saved, setSaved] = useState<ShipmentListRow | null>(null);
   const cur = saved && saved.id === row.id && saved.version >= row.version ? { ...row, ...saved } : row;
   const price = Number(cur.unit_price);
-  const text = price ? (
-    <span className="tabular-nums">
-      {formatNumber(price)}
-      {cur.fuel_support_rate !== null ? <span className="text-muted-foreground"> · {formatNumber(cur.fuel_support_rate)}%</span> : null}
-    </span>
-  ) : (
-    <span className="text-amber-700">Chưa có giá</span>
-  );
-  if (!editable || cur.status === "cancelled") return <div className="truncate text-right">{text}</div>;
+  const priceText = price ? <span className="tabular-nums">{formatNumber(price)}</span> : <span className="text-amber-700">Chưa có giá</span>;
+  const fuelText = cur.fuel_support_rate !== null ? <span className="text-muted-foreground tabular-nums">{formatNumber(cur.fuel_support_rate)}%</span> : null;
+  if (!editable || cur.status === "cancelled")
+    return (
+      <div className="truncate text-right">
+        {priceText}
+        {fuelText ? <> · {fuelText}</> : null}
+      </div>
+    );
+  // Gõ thẳng Đơn giá và % hỗ trợ dầu trên dòng; nút bảng giá bên cạnh để lấy giá có sẵn
   return (
-    <div className="flex items-center justify-end gap-1">
-      <div className="truncate">{text}</div>
+    <div className="flex items-center justify-end gap-0.5">
+      <div className="min-w-0 flex-1">
+        <ShipmentInputCell r={cur} field="unit_price" label="Đơn giá cước" display={priceText} editable onSaved={setSaved} />
+      </div>
+      <div className="w-12 shrink-0">
+        <ShipmentInputCell
+          r={cur}
+          field="fuel_support_rate"
+          label="% hỗ trợ dầu"
+          display={fuelText ?? <span className="text-xs text-muted-foreground">% dầu</span>}
+          editable
+          onSaved={setSaved}
+        />
+      </div>
       <PricePickButton row={cur} onSaved={setSaved} />
     </div>
   );
@@ -119,6 +134,7 @@ export function QuickFreightDialog({
   onClose,
   onSaved,
   initialTab = "customer",
+  focusFeeRole,
 }: {
   shipmentId: string;
   code: string;
@@ -126,6 +142,8 @@ export function QuickFreightDialog({
   onSaved?: (r: ShipmentListRow) => void;
   /** "carrier" = mở thẳng tab Chi phí trả 3PL (luôn có tab này, kể cả xe nội bộ: nhập bốc xếp 3PL) */
   initialTab?: Tab;
+  /** Mở xong cuộn tới nhóm phí thu khách này và đặt con trỏ vào ô đầu (vd. "loading" từ trang Bốc xếp 3PL) */
+  focusFeeRole?: FeeGroupRole;
 }) {
   const router = useRouter();
   const [data, setData] = useState<QuickFreight | null>(null);
@@ -141,6 +159,8 @@ export function QuickFreightDialog({
   const [pending, start] = useTransition();
   const [catalog] = useFeeCatalog();
   const holding = useRef(false);
+  /** Phiên bản chuyến mới nhất (lưu giá, lưu phí, lưu chi phí 3PL đều tăng phiên bản; dùng bản cũ sẽ bị báo "người khác sửa") */
+  const versionRef = useRef(0);
 
   function apply(r: Awaited<ReturnType<typeof loadQuickFreight>>) {
     setLoading(false);
@@ -149,6 +169,7 @@ export function QuickFreightDialog({
       return void toast.error(r.ok ? "Không tải được chuyến." : r.error);
     }
     const d = r.data;
+    versionRef.current = d.version;
     setData(d);
     setPrice({
       unitPrice: d.unitPrice ? formatNumber(d.unitPrice) : "",
@@ -173,6 +194,7 @@ export function QuickFreightDialog({
     );
     setFiles({});
     setDirty({ price: false, fees: false });
+    setPicked(null);
     if (initialTab === "price" && (!d.canSeePrices || !d.canEditFees)) setTab("customer");
     if (initialTab === "carrier" && !d.carrier) setTab("customer");
   }
@@ -185,6 +207,23 @@ export function QuickFreightDialog({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shipmentId]);
+
+  // Cuộn tới nhóm phí cần nhập (danh mục phí tải sau nên thử lại vài lần)
+  const boxRef = useRef<HTMLDivElement>(null);
+  const ready = Boolean(data);
+  useEffect(() => {
+    if (!ready || !focusFeeRole) return;
+    let tries = 0;
+    const iv = window.setInterval(() => {
+      const box = boxRef.current?.querySelector<HTMLElement>(`[data-fee-role="${focusFeeRole}"]`);
+      if (box || ++tries > 20) window.clearInterval(iv);
+      if (!box) return;
+      box.scrollIntoView({ block: "center" });
+      box.classList.add("ring-2", "ring-amber-400");
+      box.querySelector<HTMLInputElement>("input:not([disabled])")?.focus({ preventScroll: true });
+    }, 150);
+    return () => window.clearInterval(iv);
+  }, [ready, focusFeeRole]);
 
   // Khóa sửa chuyến: nhận khi mở khung, báo "còn sửa" mỗi 30 giây, nhả khi đóng
   const rev = data?.rev ?? null;
@@ -222,6 +261,7 @@ export function QuickFreightDialog({
 
   const blocked = Boolean(lock?.holder_name);
   const stale = Boolean(lock?.mine && lock.stale && !lock.saved_by_me);
+  const readOnly = blocked || stale;
   const canPrice = Boolean(data?.canEditFees);
 
   // Tính lại tiền cước, tiền dầu như CSDL (để xem trước Tổng phí vận chuyển)
@@ -254,38 +294,83 @@ export function QuickFreightDialog({
     toast.success(`Đã lấy giá ${formatNumber(Math.round(u))}${f !== null ? `, dầu ${formatNumber(f)}%` : ""}. Bấm Lưu cước để ghi vào chuyến.`);
   }
 
+  const customerDirty = (dirty.price && canPrice) || ((dirty.fees || countFeeFiles(files) > 0) && Boolean(data?.canEditFees));
+
+  /**
+   * Ghi phần thu khách đang gõ (giá, % dầu, phí). Dùng cho nút Lưu cước và chạy TRƯỚC khi lưu chi phí 3PL:
+   * trước đây lưu 3PL xong thì chuyến đổi phiên bản, cước khách gõ dở lưu sau bị báo "người khác sửa" hoặc bị bỏ khi đóng khung.
+   */
+  async function saveCustomer(): Promise<{ ok: boolean; done: string[]; row?: ShipmentListRow }> {
+    const done: string[] = [];
+    if (!data) return { ok: false, done };
+    let row: ShipmentListRow | undefined;
+    if (dirty.price && canPrice) {
+      if ([price.unitPrice, price.surcharge].some((s) => s.trim() && num(s) === null) || (price.fuelRate.trim() && rate === null)) {
+        toast.error("Đơn giá, phụ phí hoặc % hỗ trợ dầu không phải là số.");
+        return { ok: false, done };
+      }
+      const r = await saveQuickFreightPrice({ id: data.id, version: versionRef.current, unitPrice, surchargeAmount: surcharge, fuelSupportRate: rate });
+      if (!r.ok) {
+        toast.error(r.error);
+        return { ok: false, done };
+      }
+      row = r.data;
+      if (row) versionRef.current = Number(row.version);
+      done.push("giá");
+      setDirty((d) => ({ ...d, price: false }));
+      setPicked(null);
+    }
+    if ((dirty.fees || countFeeFiles(files)) && data.canEditFees) {
+      const r = await saveShipmentFees({ shipmentId: data.id, fees: feesPayload(fees) });
+      if (!r.ok) {
+        toast.error(done.length ? `Đã lưu ${done.join(", ")} nhưng phí thu khách chưa lưu: ${r.error}` : r.error);
+        if (row) onSaved?.(row);
+        return { ok: false, done };
+      }
+      if (countFeeFiles(files)) {
+        const err = await uploadFeeFiles(data.id, files);
+        if (err) toast.warning(err, { duration: 15000 });
+        setFiles({});
+      }
+      done.push("phí thu khách");
+      setDirty((d) => ({ ...d, fees: false }));
+    }
+    if (row) onSaved?.(row);
+    return { ok: true, done, row };
+  }
+
   function save() {
     if (!data) return;
     start(async () => {
-      const done: string[] = [];
-      let savedRow: ShipmentListRow | undefined;
-      if (dirty.price && canPrice) {
-        if ([price.unitPrice, price.surcharge].some((s) => s.trim() && num(s) === null) || (price.fuelRate.trim() && rate === null))
-          return void toast.error("Đơn giá, phụ phí hoặc % hỗ trợ dầu không phải là số.");
-        const r = await saveQuickFreightPrice({ id: data.id, version: data.version, unitPrice, surchargeAmount: surcharge, fuelSupportRate: rate });
-        if (!r.ok) return void toast.error(r.error);
-        savedRow = r.data;
-        done.push("giá");
-        setDirty((d) => ({ ...d, price: false }));
-      }
-      if ((dirty.fees || countFeeFiles(files)) && data.canEditFees) {
-        const r = await saveShipmentFees({ shipmentId: data.id, fees: feesPayload(fees) });
-        if (!r.ok) return void toast.error(done.length ? `Đã lưu ${done.join(", ")} nhưng phí thu khách chưa lưu: ${r.error}` : r.error);
-        if (countFeeFiles(files)) {
-          const err = await uploadFeeFiles(data.id, files);
-          if (err) toast.warning(err, { duration: 15000 });
-        }
-        done.push("phí thu khách");
-        setDirty((d) => ({ ...d, fees: false }));
-      }
-      toast.success(done.length ? `Chuyến ${data.code}: đã lưu ${done.join(", ")}.` : "Không có gì thay đổi.");
-      if (savedRow) onSaved?.(savedRow);
+      const r = await saveCustomer();
+      if (!r.ok) return;
+      toast.success(r.done.length ? `Chuyến ${data.code}: đã lưu ${r.done.join(", ")}.` : "Không có gì thay đổi.");
       onClose();
       router.refresh();
     });
   }
 
-  const readOnly = blocked || stale;
+  /** Trước khi lưu chi phí 3PL: ghi luôn cước/phí thu khách đang gõ dở */
+  async function beforeCarrierSave() {
+    if (!customerDirty) return true;
+    if (readOnly || !data?.canEditFees) return true;
+    const r = await saveCustomer();
+    if (r.ok && r.done.length) toast.success(`Chuyến ${data.code}: đã lưu ${r.done.join(", ")} thu khách.`);
+    return r.ok;
+  }
+
+  /** Lưu 3PL xong: tải lại chuyến (phiên bản mới, chi phí 3PL mới, chi hộ thu khách đồng bộ từ 3PL) — phần thu khách đã lưu ở bước trên */
+  function afterCarrierSave() {
+    void loadQuickFreight(shipmentId, { carrier: true }).then((r) => {
+      if (r.ok && r.data) apply(r);
+    });
+  }
+
+  function close() {
+    if (customerDirty && !pending && !window.confirm("Cước / phí thu khách vừa gõ CHƯA LƯU. Đóng mà không lưu?")) return;
+    onClose();
+  }
+
   const tabs: [Tab, React.ReactNode, string, string][] = data
     ? [
         ["customer", <Receipt key="i" className="size-4" />, "Cước & phí thu khách", formatVND(transport + totals.revenue - totals.byRole.freight + totals.passThrough)],
@@ -294,8 +379,8 @@ export function QuickFreightDialog({
       ]
     : [];
   return (
-    <Dialog open onOpenChange={(o) => !pending && !o && onClose()}>
-      <DialogContent className="max-h-[92vh] max-w-6xl overflow-y-auto">
+    <Dialog open onOpenChange={(o) => !pending && !o && close()}>
+      <DialogContent ref={boxRef} className="max-h-[92vh] max-w-6xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Nhập cước chuyến {code}</DialogTitle>
           <DialogDescription>
@@ -340,6 +425,37 @@ export function QuickFreightDialog({
                   : "Chuyến chưa có mã hàng"}
               </span>
             </div>
+            {data.noCharge || (data.canEditFees && data.status !== "cancelled") ? (
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm",
+                  data.noCharge ? "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100" : "border-dashed text-muted-foreground",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  {data.noCharge ? (
+                    <>
+                      <b>Không tính tiền khách</b>
+                      {data.noChargeReason ? `: ${data.noChargeReason}` : ""}. Cước và phí thu khách = 0, chi phí 3PL và chi hộ vẫn nhập bình thường.
+                    </>
+                  ) : (
+                    "Chuyến lỗi do GHA, không thu tiền khách nhưng vẫn trả 3PL?"
+                  )}
+                </span>
+                <NoChargeButton
+                  compact
+                  shipmentId={data.id}
+                  shipmentCode={data.code}
+                  on={data.noCharge}
+                  reason={data.noChargeReason}
+                  onDone={() => {
+                    setLoading(true);
+                    void loadQuickFreight(shipmentId, { carrier: initialTab === "carrier" }).then(apply);
+                    router.refresh();
+                  }}
+                />
+              </div>
+            ) : null}
             {!data.canEditFees ? (
               <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
                 {data.status === "cancelled" ? "Chuyến đã hủy." : data.billed ? "Chuyến đã lập công nợ phải thu nên không sửa được giá và phí thu khách." : "Bạn chỉ được xem giá và phí thu khách."}
@@ -454,7 +570,7 @@ export function QuickFreightDialog({
             </fieldset>
 
             {tab === "price" && data.canSeePrices && data.canEditFees ? (
-              <PricePanel shipmentId={data.id} fuel={rate} onChoose={choosePrice} />
+              <PricePanel shipmentId={data.id} fuel={rate} pricingUnit={data.pricingUnit} onChoose={choosePrice} />
             ) : null}
 
             {data.carrier ? (
@@ -463,6 +579,11 @@ export function QuickFreightDialog({
                   Cước và chi phí khác trả 3PL trừ vào lời/lỗ chuyến. Chi hộ 3PL (nâng, hạ, cược… nhà xe trả thay) không trừ lời/lỗ vì đã thu lại khách. Lưu xong tự lập công nợ phải trả nhà
                   xe.
                 </p>
+                {customerDirty ? (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+                    Cước / phí thu khách vừa gõ chưa lưu: bấm Lưu ở khung chi phí 3PL sẽ lưu luôn phần thu khách trước, hoặc bấm Lưu cước.
+                  </div>
+                ) : null}
                 <div className="rounded-md border">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2 text-sm">
                     <span>
@@ -484,6 +605,8 @@ export function QuickFreightDialog({
                         loadingFeeTypes={data.carrier.loadingFeeTypes}
                         loadingUnitPrice={data.carrier.loadingUnitPrice}
                         tripTons={data.carrier.tripTons}
+                        beforeSave={beforeCarrierSave}
+                        onSaved={afterCarrierSave}
                       />
                     ) : null}
                   </div>
@@ -515,7 +638,7 @@ export function QuickFreightDialog({
         )}
 
         <DialogFooter>
-          <Button variant="outline" disabled={pending} onClick={onClose}>
+          <Button variant="outline" disabled={pending} onClick={close}>
             Đóng
           </Button>
           <Button disabled={pending || loading || !data || readOnly || !data.canEditFees} onClick={save}>

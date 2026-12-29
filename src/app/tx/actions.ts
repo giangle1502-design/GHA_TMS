@@ -125,6 +125,20 @@ export async function addExpenseSheet(input: { shipmentId: string; ticket: strin
   return r.ok ? { ok: true } : { ok: false, error: r.error! };
 }
 
+const liftSchema = z.object({
+  shipmentId: z.uuid(),
+  amount: z.number().min(1000, "Số tiền phí nâng phải từ 1,000 đ.").max(1_000_000_000),
+  ref: z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự.").nullable(),
+});
+
+/** Tài xế xe 3PL nhập phí nâng của chuyến có tick "Có chi hộ" (9066) */
+export async function saveLiftFee(input: z.input<typeof liftSchema>): Promise<Result> {
+  const p = liftSchema.safeParse(input);
+  if (!p.success) return { ok: false, error: p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ." };
+  const r = await callRpc("driver_link_set_lift_fee", { p_shipment_id: p.data.shipmentId, p_amount: p.data.amount, p_ref: p.data.ref || null }, "Không lưu được phí nâng.");
+  return r.ok ? { ok: true } : { ok: false, error: r.error! };
+}
+
 const money = z.number().min(0).max(1_000_000_000).nullable();
 const ref = z.string().trim().max(100).nullable();
 const containerSchema = z.object({

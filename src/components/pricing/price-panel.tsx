@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
-import { Loader2 } from "lucide-react";
+import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -9,7 +10,9 @@ import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { TruckRateMatrix } from "@/components/pricing/truck-rate-matrix";
 import { cn } from "@/lib/utils";
 import { formatDate, formatNumber } from "@/lib/format";
-import { quoteTruck, toNum } from "@/lib/truck-rate";
+import { CARD_KIND_LABEL, isZoneCard, quoteTruck, quoteZone, suggestZones, toNum } from "@/lib/truck-rate";
+import { ZoneRateGrid } from "@/components/pricing/zone-rate-grid";
+import { deleteTruckRateCard } from "@/app/(app)/bang-gia/xe-tai/actions";
 import { getShipmentPriceOptions, type PriceOptions } from "@/lib/pricing/price-actions";
 
 type Tab = "cont" | "truck" | "route";
@@ -18,31 +21,115 @@ type Tab = "cont" | "truck" | "route";
  * Bảng giá phù hợp với chuyến (xe cont của khách hàng, xe tải, theo tuyến): bấm "Lấy giá" để điền Đơn giá (chưa dầu) và % hỗ trợ dầu.
  * Dùng trong khung Nhập cước (Điều phối, Quản lý chuyến xe, chi tiết chuyến).
  */
-export function PricePanel({ shipmentId, fuel, onChoose }: { shipmentId: string; fuel: number | null; onChoose: (unitPrice: number, fuelRate: number | null, label: string) => void }) {
+export function PricePanel({
+  shipmentId,
+  fuel,
+  pricingUnit,
+  onChoose,
+}: {
+  shipmentId: string;
+  fuel: number | null;
+  /** Đơn vị tính cước của chuyến: "ton" thì lấy đơn giá/tấn, còn lại lấy đơn giá chuyến */
+  pricingUnit?: string | null;
+  onChoose: (unitPrice: number, fuelRate: number | null, label: string) => void;
+}) {
   const [opts, setOpts] = useState<PriceOptions | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("cont");
   const [cardId, setCardId] = useState("");
   const [calc, setCalc] = useState({ km: "", tons: "", fuel: "" });
 
+  const [deleting, startDelete] = useTransition();
+
+  /** Tải (lại) bảng giá; first = lần đầu mở khung thì chọn sẵn bảng giá + tab phù hợp */
+  const load = useCallback(
+    (first: boolean) =>
+      getShipmentPriceOptions(shipmentId).then((r) => {
+        if (!r.ok || !r.data) {
+          if (first) setErr(r.ok ? "Không tải được bảng giá." : r.error);
+          return;
+        }
+        const o = r.data;
+        setOpts(o);
+        setCardId((cur) => {
+          if (!first && o.truckCards.some((c) => c.id === cur)) return cur;
+          // Bảng giá theo khu vực có dòng khớp điểm giao (và điểm lấy hàng) lên trước
+          const ranked = o.truckCards
+            .map((c, i) => ({
+              c,
+              i,
+              s: isZoneCard(c) ? suggestZones(c, o.shipment.delivery_text, o.shipment.pickup_text).length : 0,
+            }))
+            .sort((a, b) => Number(b.s > 0) - Number(a.s > 0) || a.i - b.i);
+          return ranked[0]?.c.id ?? "";
+        });
+        if (first) {
+          setCalc({
+            km: o.shipment.distance_km === null ? "" : String(o.shipment.distance_km),
+            tons: o.shipment.tons === null ? "" : String(o.shipment.tons),
+            fuel: "",
+          });
+          setTab(o.shipment.is_container ? "cont" : o.truckCards.length ? "truck" : o.cont.length ? "cont" : "route");
+        }
+      }),
+    [shipmentId],
+  );
+
   useEffect(() => {
-    let alive = true;
-    getShipmentPriceOptions(shipmentId).then((r) => {
-      if (!alive) return;
-      if (!r.ok || !r.data) return setErr(r.ok ? "Không tải được bảng giá." : r.error);
-      const o = r.data;
-      setOpts(o);
-      setCardId(o.truckCards[0]?.id ?? "");
-      setCalc({ km: o.shipment.distance_km === null ? "" : String(o.shipment.distance_km), tons: o.shipment.tons === null ? "" : String(o.shipment.tons), fuel: "" });
-      setTab(o.shipment.is_container ? "cont" : o.truckCards.length ? "truck" : o.cont.length ? "cont" : "route");
-    });
-    return () => {
-      alive = false;
-    };
-  }, [shipmentId]);
+    void load(true);
+    // Thêm / sửa bảng giá ở thẻ khác rồi quay lại: tải lại danh sách bảng giá
+    const onFocus = () => void load(false);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [load]);
 
   const card = opts?.truckCards.find((c) => c.id === cardId) ?? null;
-  const quote = useMemo(() => (card ? quoteTruck(card, { km: toNum(calc.km), tons: toNum(calc.tons), fuelPrice: toNum(calc.fuel) }) : null), [card, calc]);
+  const zone = isZoneCard(card);
+  const quote = useMemo(
+    () =>
+      card && !isZoneCard(card)
+        ? quoteTruck(card, {
+            km: toNum(calc.km),
+            tons: toNum(calc.tons),
+            fuelPrice: toNum(calc.fuel),
+          })
+        : null,
+    [card, calc],
+  );
+  const zq = useMemo(
+    () =>
+      card && isZoneCard(card)
+        ? quoteZone(card, {
+            zoneIndex: -1,
+            tons: toNum(calc.tons),
+            fuelPrice: toNum(calc.fuel),
+          })
+        : null,
+    [card, calc],
+  );
+  const suggested = useMemo(() => (card && opts && isZoneCard(card) ? suggestZones(card, opts.shipment.delivery_text, opts.shipment.pickup_text) : []), [card, opts]);
+  const byTon = pricingUnit === "ton";
+
+  const pickZone = (i: number) => {
+    if (!card || !zq) return;
+    const z = card.zone_rates?.[i];
+    if (!z || z.price === null) return;
+    const label = `${card.name}: ${z.pickup ? `${z.pickup} → ` : ""}${z.destination}`;
+    if (byTon) return onChoose(z.price, zq.fuelPct, `${label} (đơn giá/tấn)`);
+    if (zq.billableTons === null) return void toast.error("Nhập trọng lượng (tấn) để tính đơn giá chuyến.");
+    onChoose(Math.round(z.price * zq.billableTons), zq.fuelPct, `${label}: ${formatNumber(z.price)}/tấn × ${formatNumber(zq.billableTons)} tấn`);
+  };
+
+  const removeCard = () => {
+    if (!card?.id || !confirm(`Xóa bảng giá "${card.name}"?`)) return;
+    startDelete(async () => {
+      const r = await deleteTruckRateCard(card.id!);
+      if (!r.ok) return void toast.error(r.error);
+      toast.success(r.message ?? "Đã xóa.");
+      setCardId("");
+      await load(false);
+    });
+  };
   const choose = onChoose;
 
   if (err)
@@ -71,7 +158,7 @@ export function PricePanel({ shipmentId, fuel, onChoose }: { shipmentId: string;
           <AlertDescription>Chưa có bảng giá xe tải / xe cont: cần chạy file nâng cấp SQL 9022 trong Supabase.</AlertDescription>
         </Alert>
       ) : null}
-            <div className="flex flex-wrap gap-1 border-b">
+      <div className="flex flex-wrap gap-1 border-b">
         {(
           [
             ["cont", `Xe cont (${opts.cont.filter((c) => c.match > 0).length}/${opts.cont.length})`],
@@ -117,8 +204,20 @@ export function PricePanel({ shipmentId, fuel, onChoose }: { shipmentId: string;
                     <td className="text-right tabular-nums">{c.fuel_support_rate === null ? "–" : `${formatNumber(c.fuel_support_rate)}%`}</td>
                     <td className="text-right tabular-nums">{formatNumber(c.trip_count)}</td>
                     <td className="text-right whitespace-nowrap">
-                      {c.match === 3 ? <Badge variant="success" className="mr-2">Đúng tuyến</Badge> : c.match > 0 ? <Badge variant="warning" className="mr-2">Gần đúng</Badge> : null}
-                      <Button size="sm" variant={c.match === 3 ? "default" : "outline"} onClick={() => choose(c.unit_price, c.fuel_support_rate ?? fuel, `bảng giá xe cont ${c.pickup_name} → ${c.delivery_name}`)}>
+                      {c.match === 3 ? (
+                        <Badge variant="success" className="mr-2">
+                          Đúng tuyến
+                        </Badge>
+                      ) : c.match > 0 ? (
+                        <Badge variant="warning" className="mr-2">
+                          Gần đúng
+                        </Badge>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant={c.match === 3 ? "default" : "outline"}
+                        onClick={() => choose(c.unit_price, c.fuel_support_rate ?? fuel, `bảng giá xe cont ${c.pickup_name} → ${c.delivery_name}`)}
+                      >
                         Lấy giá
                       </Button>
                     </td>
@@ -133,67 +232,139 @@ export function PricePanel({ shipmentId, fuel, onChoose }: { shipmentId: string;
       ) : null}
 
       {tab === "truck" ? (
-        card ? (
-          <div className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div className="space-y-1.5 sm:col-span-4 lg:col-span-1">
-                <Label>Bảng giá</Label>
-                <NativeSelect value={cardId} onChange={(e) => setCardId(e.target.value)}>
-                  {opts.truckCards.map((c) => (
-                    <option key={c.id!} value={c.id!}>
-                      {c.name}
-                      {c.customer_name ? ` · ${c.customer_name}` : ""}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="fp-km">Quãng đường (km)</Label>
-                <Input id="fp-km" inputMode="decimal" value={calc.km} placeholder={opts.shipment.distance_km === null ? "chưa có km của tuyến" : undefined} onChange={(e) => setCalc((x) => ({ ...x, km: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="fp-tons">Trọng lượng (tấn)</Label>
-                <Input id="fp-tons" inputMode="decimal" value={calc.tons} onChange={(e) => setCalc((x) => ({ ...x, tons: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="fp-fuel">Giá dầu (tùy chọn)</Label>
-                <Input id="fp-fuel" inputMode="decimal" value={calc.fuel} placeholder="đ/lít" onChange={(e) => setCalc((x) => ({ ...x, fuel: e.target.value }))} />
-              </div>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-64 flex-1 space-y-1.5">
+              <Label>Bảng giá</Label>
+              <NativeSelect value={cardId} onChange={(e) => setCardId(e.target.value)} disabled={!opts.truckCards.length}>
+                {!opts.truckCards.length ? <option value="">Chưa có bảng giá xe tải đang hiệu lực</option> : null}
+                {opts.truckCards.map((c) => (
+                  <option key={c.id!} value={c.id!}>
+                    {c.name}
+                    {` · ${CARD_KIND_LABEL[c.card_kind ?? "km_ton"]}`}
+                    {c.customer_name ? ` · ${c.customer_name}` : ""}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
-            {quote ? (
-              <div className="flex flex-wrap items-center gap-3 text-sm">
-                {quote.warnings.length ? <span className="text-destructive">{quote.warnings.join(" ")}</span> : null}
-                {quote.unitPrice !== null ? (
-                  <>
-                    <span>
-                      Ô đang tô: đơn giá chưa dầu <b>{formatNumber(quote.unitPrice)}</b>, dầu {formatNumber(quote.fuelPct)}%, cước <b>{formatNumber(quote.freight)}</b>
-                      {quote.loadingFee !== null ? `, phí bốc xếp ${formatNumber(quote.loadingFee)}` : ""}
-                    </span>
-                    <Button size="sm" onClick={() => choose(quote.unitPrice!, quote.fuelPct, `${card.name}: ${card.distance_bands[quote.distanceIndex].label}, ${card.weight_bands[quote.weightIndex].label}`)}>
-                      Lấy giá ô này
-                    </Button>
-                  </>
-                ) : null}
-              </div>
+            {opts.perms.create ? (
+              <Button asChild size="icon" variant="outline" title="Thêm bảng giá mới (mở thẻ mới; lưu xong quay lại đây là có trong danh sách)">
+                <Link href="/bang-gia/xe-tai?moi=khu-vuc" target="_blank">
+                  <Plus />
+                </Link>
+              </Button>
             ) : null}
-            <p className="text-xs text-muted-foreground">Bảng hiện đơn giá CHƯA hỗ trợ dầu. Bấm vào ô bất kỳ để lấy giá ô đó; % dầu lấy theo giá dầu nhập ở trên (để trống thì dùng % dầu mặc định của bảng giá).</p>
-            <div className="max-h-[40vh] overflow-auto">
-              <TruckRateMatrix
-                card={card}
-                mode="base"
-                fuelPct={quote?.fuelPct ?? card.default_fuel_pct}
-                highlight={quote && quote.distanceIndex >= 0 && quote.weightIndex >= 0 ? { di: quote.distanceIndex, wi: quote.weightIndex } : null}
-                onPick={(i, j) => {
-                  const raw = card.prices[i]?.[j];
-                  if (raw === null || raw === undefined) return;
-                  choose(raw, quote?.fuelPct ?? card.default_fuel_pct, `${card.name}: ${card.distance_bands[i].label}, ${card.weight_bands[j].label}`);
-                }}
-              />
-            </div>
+            {opts.perms.update && card?.id ? (
+              <Button asChild size="icon" variant="outline" title={`Sửa bảng giá "${card.name}" (mở thẻ mới)`}>
+                <Link href={`/bang-gia/xe-tai?id=${card.id}&sua=1`} target="_blank">
+                  <Pencil />
+                </Link>
+              </Button>
+            ) : null}
+            {opts.perms.delete && card?.id ? (
+              <Button size="icon" variant="outline" className="text-destructive" title={`Xóa bảng giá "${card.name}"`} onClick={removeCard} disabled={deleting}>
+                {deleting ? <Loader2 className="animate-spin" /> : <Trash2 />}
+              </Button>
+            ) : null}
+            <Button size="icon" variant="ghost" title="Tải lại danh sách bảng giá" onClick={() => void load(false)}>
+              <RefreshCw />
+            </Button>
           </div>
-        ) : (
-          <EmptyNote href="/bang-gia/xe-tai" text="Chưa có bảng giá xe tải đang hiệu lực." link="Mở bảng giá xe tải" />
-        )
+          {!card ? (
+            <EmptyNote href="/bang-gia/xe-tai" text="Chưa có bảng giá xe tải đang hiệu lực." link="Mở bảng giá xe tải" />
+          ) : zone ? (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="fp-tons">Trọng lượng (tấn)</Label>
+                  <Input id="fp-tons" inputMode="decimal" value={calc.tons} onChange={(e) => setCalc((x) => ({ ...x, tons: e.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="fp-fuel">Giá dầu (tùy chọn)</Label>
+                  <Input id="fp-fuel" inputMode="decimal" value={calc.fuel} placeholder="đ/lít" onChange={(e) => setCalc((x) => ({ ...x, fuel: e.target.value }))} />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Đơn giá/tấn CHƯA hỗ trợ dầu.{" "}
+                {byTon
+                  ? "Chuyến tính cước theo tấn: Lấy giá điền đơn giá/tấn."
+                  : `Lấy giá điền Đơn giá chuyến = đơn giá/tấn × số tấn${card.min_tons ? ` (dưới ${formatNumber(card.min_tons)} tấn tính ${formatNumber(card.min_tons)} tấn)` : ""}.`}{" "}
+                % dầu <b>{formatNumber(zq?.fuelPct ?? 0)}%</b> lấy theo giá dầu nhập ở trên (để trống thì dùng % mặc định của bảng giá).
+                {suggested.length ? ' Dòng "Gợi ý" khớp địa chỉ điểm giao.' : ""}
+                {zq?.warnings.length ? <span className="text-destructive"> {zq.warnings.join(" ")}</span> : null}
+              </p>
+              <div className="max-h-[45vh] overflow-auto rounded-md border">
+                <ZoneRateGrid
+                  card={card}
+                  view={opts.zoneView}
+                  tableKey="truck_zone_rates_pick"
+                  billableTons={zq?.billableTons ?? null}
+                  fuelPct={zq?.fuelPct ?? 0}
+                  suggested={suggested}
+                  onPick={pickZone}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="fp-km">Quãng đường (km)</Label>
+                  <Input
+                    id="fp-km"
+                    inputMode="decimal"
+                    value={calc.km}
+                    placeholder={opts.shipment.distance_km === null ? "chưa có km của tuyến" : undefined}
+                    onChange={(e) => setCalc((x) => ({ ...x, km: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="fp-tons">Trọng lượng (tấn)</Label>
+                  <Input id="fp-tons" inputMode="decimal" value={calc.tons} onChange={(e) => setCalc((x) => ({ ...x, tons: e.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="fp-fuel">Giá dầu (tùy chọn)</Label>
+                  <Input id="fp-fuel" inputMode="decimal" value={calc.fuel} placeholder="đ/lít" onChange={(e) => setCalc((x) => ({ ...x, fuel: e.target.value }))} />
+                </div>
+              </div>
+              {quote ? (
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  {quote.warnings.length ? <span className="text-destructive">{quote.warnings.join(" ")}</span> : null}
+                  {quote.unitPrice !== null ? (
+                    <>
+                      <span>
+                        Ô đang tô: đơn giá chưa dầu <b>{formatNumber(quote.unitPrice)}</b>, dầu {formatNumber(quote.fuelPct)}%, cước <b>{formatNumber(quote.freight)}</b>
+                        {quote.loadingFee !== null ? `, phí bốc xếp ${formatNumber(quote.loadingFee)}` : ""}
+                      </span>
+                      <Button
+                        size="sm"
+                        onClick={() => choose(quote.unitPrice!, quote.fuelPct, `${card.name}: ${card.distance_bands[quote.distanceIndex].label}, ${card.weight_bands[quote.weightIndex].label}`)}
+                      >
+                        Lấy giá ô này
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                Bảng hiện đơn giá CHƯA hỗ trợ dầu. Bấm vào ô bất kỳ để lấy giá ô đó; % dầu lấy theo giá dầu nhập ở trên (để trống thì dùng % dầu mặc định của bảng giá).
+              </p>
+              <div className="max-h-[40vh] overflow-auto">
+                <TruckRateMatrix
+                  card={card}
+                  mode="base"
+                  fuelPct={quote?.fuelPct ?? card.default_fuel_pct}
+                  highlight={quote && quote.distanceIndex >= 0 && quote.weightIndex >= 0 ? { di: quote.distanceIndex, wi: quote.weightIndex } : null}
+                  onPick={(i, j) => {
+                    const raw = card.prices[i]?.[j];
+                    if (raw === null || raw === undefined) return;
+                    choose(raw, quote?.fuelPct ?? card.default_fuel_pct, `${card.name}: ${card.distance_bands[i].label}, ${card.weight_bands[j].label}`);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       ) : null}
 
       {tab === "route" ? (

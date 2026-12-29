@@ -303,6 +303,10 @@ const STOCK_ENTRIES: EntityDef = {
     { key: "owner_customer_id", label: "Chủ hàng", type: "reference", ref: "customers", list: true, filter: true, help: "Để trống thì lấy theo chủ hàng của mã hàng." },
     { key: "ref_no", label: "Số chứng từ", type: "text", list: true, maxLength: 100, placeholder: "VD: số PXK, phiếu chuyển kho Ecount, shipment" },
     { key: "partner", label: "Người / đơn vị giao, nhận", type: "text", list: true, maxLength: 300 },
+    // 9061: tự điền từ chuyến (để biết phiếu của khách nào khi chuyển pháp nhân)
+    { key: "pickup_location_id", label: "Điểm nhận", type: "reference", ref: "locations", list: true, readOnly: true, hideInForm: true },
+    { key: "delivery_location_id", label: "Điểm giao", type: "reference", ref: "locations", list: true, readOnly: true, hideInForm: true },
+    { key: "order_customer_id", label: "Khách trên đơn (cước)", type: "reference", ref: "customers", list: true, filter: true, readOnly: true, hideInForm: true },
     {
       key: "source", label: "Nguồn", type: "select", list: true, filter: true, readOnly: true, hideInForm: true,
       options: [
@@ -332,6 +336,7 @@ const TAX_INVOICE: EntityDef = {
   key: "tax_invoices",
   table: "tax_invoices",
   customModule: "tax_invoices",
+  rowActions: "tax_invoice",
   label: "Sổ hóa đơn",
   singular: "hóa đơn",
   perm: "overhead",
@@ -390,7 +395,7 @@ const TAX_INVOICE: EntityDef = {
     { key: "code", label: "Mã", type: "text", hideInForm: true },
 
     { key: "tax_deductible", label: "Được trừ khi tính thuế", type: "boolean", hideInForm: true },
-    { key: "paid_date", label: "Ngày thanh toán", type: "date", hideInForm: true },
+    { key: "paid_date", label: "Ngày thanh toán", type: "date", list: true, hideInForm: true },
   ],
 };
 
@@ -706,6 +711,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     quickFields: ["name", "tax_code", "phone"],
     activeFilter: { col: "status", value: "active" },
     statusTabs: "status",
+    detailPath: "/khach-hang/{id}",
     archiveHint: "Khách hàng đã có đơn hàng, bảng giá hoặc công nợ thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
     fields: [
       code(true),
@@ -772,6 +778,14 @@ export const ENTITIES: Record<string, EntityDef> = {
         list: true,
         help: "Nhà xe 3PL có tính hỗ trợ dầu thì nhập % (VD 10). Nhập chi phí 3PL: dòng Cước 3PL tự tính Số tiền = SL × Đơn giá × (1 + % dầu). Để trống nếu không có.",
       },
+      {
+        key: "gha_acts_for_driver",
+        label: "GHA nhận thay chuyến 3PL",
+        type: "boolean",
+        list: true,
+        defaultValue: true,
+        help: "Tick: chỉ cần chỉ định số xe (tài xế nhập hay không đều được), nhân viên GHA bấm Nhận thay, Bắt đầu chạy, Hoàn thành trên web. Bỏ tick: bắt buộc nhập tài xế, tài xế tự thao tác trên app (VD Thành Cảnh, Thế Bùi).",
+      },
       { key: "status", label: "Trạng thái", type: "select", options: ACTIVE_STATUS, required: true, list: true, filter: true, defaultValue: "active" },
       notes,
     ],
@@ -786,24 +800,41 @@ export const ENTITIES: Record<string, EntityDef> = {
     autoCode: true,
     customModule: "locations",
     search: ["code", "name", "company_name", "full_address", "province"],
+    optionalSearch: ["delivery_code"],
     defaultSort: { key: "code" },
     labelCols: ["name", "full_address"],
-    quickFields: ["name", "full_address", "contact_name", "phone", "google_maps_url"],
+    quickFields: ["name", "customer_id", "delivery_code", "full_address", "billing_address", "contact_name", "phone", "google_maps_url"],
     activeFilter: { col: "status", value: "active" },
     archiveHint: "Địa điểm đã dùng trong chuyến, tuyến hoặc bảng giá thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
     fields: [
       code(true),
       { key: "name", label: "Tên địa điểm", type: "text", required: true, list: true, maxLength: 250 },
+      {
+        key: "customer_id", label: "Khách hàng", type: "reference", ref: "customers", list: true, filter: true,
+        help: "Điểm giao hàng của khách nào (một khách có nhiều điểm giao). Để trống nếu là điểm dùng chung: cảng, kho, depot. Tạo đơn chọn khách này thì các điểm giao của khách hiện lên đầu ô Điểm giao. Cần chạy SQL 9046.",
+      },
+      {
+        key: "delivery_code", label: "Mã giao hàng", type: "text", list: true, maxLength: 40, placeholder: "VD: VAP-01",
+        help: "Tự đặt theo cách gọi của khách, không bắt buộc. Tạo đơn chọn khách rồi chọn mã là ra đúng điểm này. Mỗi mã chỉ dùng cho một điểm giao của khách. Cần chạy SQL 9070.",
+      },
       { key: "company_name", label: "Tên công ty tại điểm", type: "text", list: true, maxLength: 250 },
       { key: "full_address", label: "Địa chỉ đầy đủ", type: "text", required: true, list: true, wide: true, maxLength: 500 },
       { key: "province", label: "Tỉnh/Thành", type: "text", list: true, maxLength: 100 },
       { key: "is_depot", label: "Depot (điểm hạ rỗng)", type: "boolean", list: true, filter: true, defaultValue: false, help: "Đánh dấu thì điểm này hiện trong ô Điểm hạ rỗng khi tạo đơn." },
+      {
+        key: "default_ticket_fee",
+        label: "Phụ thu vé mặc định (đ/chuyến)",
+        type: "currency",
+        min: 0,
+        list: true,
+        help: "Cảng thu vé (VD SP-ITC 260,000, VICT 500,000): tạo chuyến nhận hàng tại điểm này tự thêm phí Phụ thu vé bằng số này, vẫn sửa được. Để trống nếu không thu. Cần chạy SQL 9042.",
+      },
       { key: "pay_zone_id", label: "Vùng lương", type: "reference", ref: "pay_zones", list: true, filter: true, help: "Không bắt buộc. Dùng tra lương chuyến của tài xế theo vùng (ví dụ Bến Tre). Chưa có thì gõ tên rồi bấm Thêm mới." },
       { key: "contact_name", label: "Người liên hệ", type: "text", list: true, maxLength: 150 },
       { key: "phone", label: "Số điện thoại", type: "phone", list: true },
       { key: "email", label: "Email", type: "email" },
       { key: "tax_code", label: "Mã số thuế", type: "text", maxLength: 20 },
-      { key: "billing_address", label: "Thông tin xuất hóa đơn", type: "text", wide: true, maxLength: 500, help: "Như app QLVT cũ. Bảng kê ghi: Cước vận chuyển hạt nhựa từ <thông tin điểm nhận> đến <thông tin điểm giao>. Để trống nếu là điểm phổ biến." },
+      { key: "billing_address", label: "Thông tin xuất hóa đơn", type: "text", wide: true, maxLength: 500, help: "Như app QLVT cũ. Bảng kê ghi: Cước vận chuyển hạt nhựa từ <thông tin điểm nhận> đến <thông tin điểm giao>. Để trống thì bảng kê cảnh báo thiếu thông tin xuất hóa đơn." },
       { key: "google_maps_url", label: "Link Google Maps", type: "url", wide: true, placeholder: "https://maps.google.com/..." },
       { key: "latitude", label: "Vĩ độ", type: "number", min: -90, max: 90 },
       { key: "longitude", label: "Kinh độ", type: "number", min: -180, max: 180 },
@@ -2944,6 +2975,49 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "notes", label: "Ghi chú", type: "textarea", wide: true, list: true },
     ],
   },
+};
+
+// Điểm giao hàng của một khách hàng (GHA 9046): cùng bảng locations, gắn khách qua customer_id.
+// Hiện ở trang chi tiết khách hàng (/khach-hang/{id}); chuyến xe chọn điểm này thì app tài xế lấy địa chỉ + định vị của điểm.
+ENTITIES.customer_locations = {
+  ...ENTITIES.locations,
+  key: "customer_locations",
+  label: "Điểm giao hàng",
+  singular: "điểm giao",
+  parentKey: "customer_id",
+  hasExport: true,
+  quickFields: undefined,
+  fields: ENTITIES.locations.fields
+    .filter((f) => !["customer_id", "is_depot", "default_ticket_fee", "pay_zone_id"].includes(f.key))
+    .map((f) =>
+      f.key === "name"
+        ? { ...f, label: "Tên điểm giao", placeholder: "VD: Kho Bình Dương, Nhà máy Long An" }
+        : f.key === "billing_address" || f.key === "google_maps_url" || f.key === "full_address"
+          ? { ...f, list: true }
+          : f.key === "latitude" || f.key === "longitude"
+            ? { ...f, list: true }
+            : f,
+    ),
+};
+
+// Ô Mã giao hàng (GHA 9070): các điểm giao đã đặt mã của khách; cùng bảng locations nên địa chỉ, định vị đi theo mã.
+ENTITIES.delivery_codes = {
+  ...ENTITIES.locations,
+  key: "delivery_codes",
+  label: "Mã giao hàng",
+  singular: "mã giao hàng",
+  search: ["delivery_code", "name", "company_name", "full_address"],
+  optionalSearch: undefined,
+  labelCols: ["delivery_code", "name", "full_address"],
+  refOr: "delivery_code.not.is.null",
+  clearOnDelete: { col: "delivery_code", note: "Chỉ xóa mã. Điểm giao (tên, địa chỉ, định vị) vẫn còn trong ô Điểm giao, chuyến cũ không đổi." },
+  quickFields: ["delivery_code", "customer_id", "name", "full_address", "google_maps_url", "latitude", "longitude", "contact_name", "phone", "billing_address"],
+  fields: [
+    { ...ENTITIES.locations.fields.find((f) => f.key === "delivery_code")!, required: true, help: "Tự đặt theo cách gọi của khách. Không trùng với điểm giao khác của khách này." },
+    ...ENTITIES.locations.fields
+      .filter((f) => f.key !== "delivery_code")
+      .map((f) => (f.key === "customer_id" ? { ...f, required: true, help: undefined } : f.key === "name" ? { ...f, label: "Tên điểm giao" } : f)),
+  ],
 };
 
 // Ô Điểm hạ rỗng: chỉ hiện depot; thêm mới từ ô này tự đánh dấu depot

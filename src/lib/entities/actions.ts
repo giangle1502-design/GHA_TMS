@@ -4,9 +4,11 @@ import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { ENTITIES } from "./definitions";
 import { entityAccess } from "./access";
+import { missingColumn } from "@/lib/supabase/missing-column";
 import { effectiveFields, isUuid, rowLabel, splitCustom, validateRecord } from "./record";
-import { loadCustomFields, sanitizeSearch, visibleCustomRows } from "./server";
+import { loadCustomFields, loadRecord, sanitizeSearch, visibleCustomRows } from "./server";
 import { assertActiveRefs } from "./active-check";
+import { REF_LIST_MAX, REF_LISTS, refListColumns, type RefList, type RefOption } from "./ref-list";
 import type { EntityDef, TableViewConfig } from "./types";
 
 function entityOr404(key: string): EntityDef {
@@ -76,6 +78,10 @@ export async function saveRecord(entityKey: string, input: SaveInput): Promise<A
     }
     if (entity.autoCode && "code" in columns && !columns.code) columns.code = "";
 
+    if (entity.table === "locations" && columns.delivery_code && !(entity.parentKey ? input.parentId : columns.customer_id)) {
+      throw new ActionError("Có Mã giao hàng thì chọn Khách hàng của điểm giao này.");
+    }
+
     const payload: Record<string, unknown> = { ...columns, ...(entity.writeFixed ?? {}), ...(entity.fixed ?? {}) };
     if (entity.parentKey) payload[entity.parentKey] = input.parentId;
 
@@ -91,6 +97,13 @@ export async function saveRecord(entityKey: string, input: SaveInput): Promise<A
       const merged = { ...existing };
       for (const [k, v] of Object.entries(custom)) if (editable.has(k)) merged[k] = v;
       payload.custom_fields = merged;
+    }
+
+    // CSDL chưa chạy SQL thêm cột mới mà ô đó để trống: bỏ cột ra để vẫn lưu được như cũ
+    for (const c of entity.optionalSearch ?? []) {
+      if (!(c in payload) || payload[c] !== null) continue;
+      const { error } = await supabase.from(entity.table).select(c).limit(1);
+      if (missingColumn(error, c)) delete payload[c];
     }
 
     let saved: Record<string, unknown> | null = null;
@@ -126,9 +139,17 @@ export async function saveRecord(entityKey: string, input: SaveInput): Promise<A
 export async function deleteRecord(entityKey: string, id: string, revalidate?: string): Promise<ActionResult> {
   return runAction(async () => {
     const { entity, access, supabase } = await context(entityKey);
-    if (!access.delete) throw new ActionError("Bạn không có quyền xóa.");
+    const clear = entity.clearOnDelete;
+    if (clear ? !access.update : !access.delete) throw new ActionError("Bạn không có quyền xóa.");
     if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
     const pk = entity.pk ?? "id";
+    if (clear) {
+      const { data, error } = await supabase.from(entity.table).update({ [clear.col]: null }).eq(pk, id).select(pk);
+      if (error) throw error;
+      if (!data?.length) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền sửa.");
+      if (revalidate) revalidatePath(revalidate);
+      return;
+    }
     let q = supabase.from(entity.table).delete().eq(pk, id);
     for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
     const { data, error } = await q.select(pk);
@@ -143,7 +164,71 @@ export async function deleteRecord(entityKey: string, id: string, revalidate?: s
   }, "Đã xóa.");
 }
 
-export type RefOption = { value: string; label: string };
+export type { RefOption };
+
+/** Điều kiện cố định của ô chọn: lọc theo where, chỉ mục đang dùng, xe nội bộ / 3PL... (dùng chung cho tìm kiếm và danh sách lưu tạm) */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function applyRefScope(query: any, entity: EntityDef, where: Record<string, string>) {
+  let q = query;
+  for (const [k, v] of Object.entries(where ?? {})) {
+    const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
+    if (!f || typeof v !== "string" || !v) continue;
+    if (f.type === "reference" && !isUuid(v)) continue;
+    q = q.eq(k, v);
+  }
+  for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
+  for (const [k, v] of Object.entries(entity.refExclude ?? {})) q = q.neq(k, v);
+  for (const c of entity.refNull ?? []) q = q.is(c, null);
+  if (entity.activeFilter) q = q.eq(entity.activeFilter.col, entity.activeFilter.value);
+  return q;
+}
+
+/**
+ * Danh sách đầy đủ của một danh mục ít đổi để lưu tạm trên trình duyệt (qua RLS của người dùng).
+ * Trình duyệt gửi phiên bản đang giữ (số dòng + lần sửa cuối); chưa ai thêm / sửa / xóa thì chỉ trả về "same".
+ */
+export async function syncReferences(
+  refKey: string,
+  where: Record<string, string> = {},
+  known: string | null = null,
+): Promise<ActionResult<{ same: true } | { tooMany: true } | { list: RefList }>> {
+  return runAction(async () => {
+    const entity = entityOr404(refKey);
+    if (!Object.hasOwn(REF_LISTS, refKey)) throw new ActionError("Danh mục này không lưu tạm.");
+    const me = await requirePermission();
+    const supabase = await createClient();
+    const all = refListColumns(entity);
+    // Cột mới thêm bằng SQL mà CSDL chưa có: bỏ khỏi câu đọc, để trống trong danh sách
+    let cols = all;
+    if (entity.optionalSearch?.length) {
+      const probe = await supabase.from(entity.table).select(entity.optionalSearch.join(",")).limit(1);
+      const opt = entity.optionalSearch;
+      if (opt.some((c) => missingColumn(probe.error, c))) cols = all.filter((c) => !opt.includes(c));
+    }
+    const scoped = (sel: string, opts?: { count: "exact" }) => {
+      const q = applyRefScope(supabase.from(entity.table).select(sel, opts), entity, where);
+      return entity.refOr ? q.or(entity.refOr) : q;
+    };
+    const head = await scoped("updated_at", { count: "exact" }).order("updated_at", { ascending: false }).limit(1);
+    if (head.error) throw head.error;
+    const count: number = head.count ?? 0;
+    const version = [me.id, cols.join(","), count, head.data?.[0]?.updated_at ?? ""].join("|");
+    if (known === version) return { same: true as const };
+    if (count > REF_LIST_MAX) return { tooMany: true as const };
+    // Supabase trả tối đa 1,000 dòng mỗi lần: đọc các đoạn song song
+    const parts = await Promise.all(
+      Array.from({ length: Math.ceil(count / 1000) }, (_, i) =>
+        scoped(cols.join(",")).order(entity.labelCols[0]).order("id").range(i * 1000, i * 1000 + 999),
+      ),
+    );
+    const rows: (string | null)[][] = [];
+    for (const p of parts) {
+      if (p.error) throw p.error;
+      for (const r of (p.data ?? []) as Record<string, unknown>[]) rows.push(all.map((c) => (r[c] === null || r[c] === undefined ? null : String(r[c]))));
+    }
+    return { list: { version, rows } };
+  });
+}
 
 /** Tìm bản ghi để chọn trong ô tham chiếu (qua RLS của người dùng) */
 export async function searchReferences(
@@ -152,38 +237,57 @@ export async function searchReferences(
   includeIds: string[] = [],
   /** Lọc thêm theo cột tham chiếu / lựa chọn của danh mục (ví dụ chỉ xe của một nhà xe 3PL) */
   where: Record<string, string> = {},
+  /** Đưa các dòng có cột = giá trị lên đầu, gắn nhãn nhóm (VD điểm giao của khách hàng đang chọn); vẫn hiện các dòng khác */
+  prefer?: { col: string; value: string; label: string; otherLabel: string },
 ): Promise<ActionResult<RefOption[]>> {
   return runAction(async () => {
     const entity = entityOr404(refKey);
     await requirePermission();
     const supabase = await createClient();
-    const cols = ["id", ...entity.labelCols].join(",");
-    let query = supabase.from(entity.table).select(cols);
-    for (const [k, v] of Object.entries(where ?? {})) {
-      const f = entity.fields.find((x) => x.key === k && !x.custom && (x.type === "reference" || x.type === "select"));
-      if (!f || typeof v !== "string" || !v) continue;
-      if (f.type === "reference" && !isUuid(v)) continue;
-      query = query.eq(k, v);
+    const preferField =
+      prefer && typeof prefer.value === "string" && isUuid(prefer.value)
+        ? entity.fields.find((x) => x.key === prefer.col && !x.custom && x.type === "reference")
+        : undefined;
+    let optional = entity.optionalSearch ?? [];
+    let cols = "";
+    const build = () => {
+      cols = [...new Set(["id", ...entity.labelCols, ...optional])].join(",");
+      let query = applyRefScope(supabase.from(entity.table).select(cols), entity, where);
+      const term = sanitizeSearch(q ?? "");
+      const searchCols = [...(entity.search.length ? entity.search : entity.labelCols), ...optional];
+      const termOr = term ? searchCols.map((c) => `${c}.ilike.*${term}*`).join(",") : "";
+      if (entity.refOr && termOr) query = query.or(`and(or(${entity.refOr}),or(${termOr}))`);
+      else if (entity.refOr) query = query.or(entity.refOr);
+      else if (termOr) query = query.or(termOr);
+      return query;
+    };
+    const run = () =>
+      Promise.all([
+        build().order(entity.labelCols[0]).limit(30),
+        preferField && prefer ? build().eq(prefer.col, prefer.value).order(entity.labelCols[0]).limit(50) : null,
+      ]);
+    let [main, pref] = await run();
+    if (optional.some((c) => missingColumn(main.error, c))) {
+      // CSDL chưa chạy SQL thêm cột: tìm như cũ
+      optional = [];
+      [main, pref] = await run();
     }
-    for (const [k, v] of Object.entries(entity.fixed ?? {})) query = query.eq(k, v);
-    for (const [k, v] of Object.entries(entity.refExclude ?? {})) query = query.neq(k, v);
-    for (const c of entity.refNull ?? []) query = query.is(c, null);
-    if (entity.activeFilter) query = query.eq(entity.activeFilter.col, entity.activeFilter.value);
-    const term = sanitizeSearch(q ?? "");
-    const searchCols = entity.search.length ? entity.search : entity.labelCols;
-    const termOr = term ? searchCols.map((c) => `${c}.ilike.*${term}*`).join(",") : "";
-    if (entity.refOr && termOr) query = query.or(`and(or(${entity.refOr}),or(${termOr}))`);
-    else if (entity.refOr) query = query.or(entity.refOr);
-    else if (termOr) query = query.or(termOr);
-    const { data, error } = await query.order(entity.labelCols[0]).limit(30);
-    if (error) throw error;
-    const rows = (data ?? []) as unknown as Record<string, unknown>[];
-    const ids = includeIds.filter(isUuid).filter((id) => !rows.some((r) => r.id === id));
+    if (main.error) throw main.error;
+    // Cột chưa có (chưa chạy SQL) thì bỏ qua phần ưu tiên, ô chọn vẫn chạy như cũ
+    const preferRows = pref && !pref.error ? ((pref.data ?? []) as unknown as Record<string, unknown>[]) : [];
+    const preferIds = new Set(preferRows.map((r) => String(r.id)));
+    const rows = ((main.data ?? []) as unknown as Record<string, unknown>[]).filter((r) => !preferIds.has(String(r.id)));
+    const ids = includeIds.filter(isUuid).filter((id) => !rows.some((r) => r.id === id) && !preferIds.has(id));
     if (ids.length) {
       const { data: extra } = await supabase.from(entity.table).select(cols).in("id", ids);
       rows.unshift(...((extra ?? []) as unknown as Record<string, unknown>[]));
     }
-    return rows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r) }));
+    const grouped = preferRows.length > 0 && prefer;
+    const codeOf = (r: Record<string, unknown>) => (entity.optionalSearch && r.delivery_code ? { code: String(r.delivery_code) } : {});
+    return [
+      ...preferRows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r), ...codeOf(r), ...(grouped ? { group: prefer.label } : {}) })),
+      ...rows.map((r) => ({ value: String(r.id), label: rowLabel(entity, r), ...codeOf(r), ...(grouped ? { group: prefer.otherLabel } : {}) })),
+    ];
   });
 }
 
@@ -233,4 +337,62 @@ export async function getEntityMeta(entityKey: string) {
     const customRows = access.view || access.create ? visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions) : [];
     return { customRows, access };
   });
+}
+
+/** Như getEntityMeta cho nhiều danh mục trong một lần gọi (biểu mẫu có nhiều ô chọn không phải chờ từng ô) */
+export async function getEntityMetas(entityKeys: string[]) {
+  return runAction(async () => {
+    const me = await requirePermission();
+    const supabase = await createClient();
+    const keys = [...new Set(entityKeys)].filter((k) => Object.hasOwn(ENTITIES, k)).slice(0, 50);
+    const metas = await Promise.all(
+      keys.map(async (k) => {
+        const entity = ENTITIES[k];
+        const access = entityAccess(entity, me.permissions);
+        const customRows = access.view || access.create ? visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions) : [];
+        return [k, { customRows, access }] as const;
+      }),
+    );
+    return Object.fromEntries(metas);
+  });
+}
+
+/** Ô chọn: tải bản ghi để mở hộp Sửa ngay tại chỗ (không phải vào danh mục) */
+export async function loadRecordForEdit(entityKey: string, id: string) {
+  return runAction(async () => {
+    const { entity, me, access, supabase } = await context(entityKey);
+    if (!access.update) throw new ActionError("Bạn không có quyền sửa.");
+    if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
+    const customRows = visibleCustomRows(await loadCustomFields(supabase, entity.customModule), me.permissions);
+    const { record, refLabels } = await loadRecord(supabase, entity, customRows, id);
+    if (!record) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền xem.");
+    return { record, refLabels };
+  });
+}
+
+/** Giá trị "ngừng sử dụng" của danh mục (ẩn khỏi ô chọn), null nếu danh mục không có trạng thái */
+function inactiveValue(entity: EntityDef): string | boolean | null {
+  const af = entity.activeFilter;
+  if (!af) return null;
+  if (typeof af.value === "boolean") return !af.value;
+  const f = entity.fields.find((x) => x.key === af.col);
+  return f?.options?.some((o) => o.value === "inactive") ? "inactive" : null;
+}
+
+/** Ngừng sử dụng (ẩn khỏi ô chọn, giữ lịch sử) — dùng khi bản ghi đã được chuyến/đơn dùng nên không xóa được */
+export async function archiveRecord(entityKey: string, id: string, revalidate?: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { entity, access, supabase } = await context(entityKey);
+    if (!access.update) throw new ActionError("Bạn không có quyền sửa.");
+    if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
+    const v = inactiveValue(entity);
+    if (v === null || !entity.activeFilter) throw new ActionError("Danh mục này không có trạng thái ngừng sử dụng.");
+    const pk = entity.pk ?? "id";
+    let q = supabase.from(entity.table).update({ [entity.activeFilter.col]: v }).eq(pk, id);
+    for (const [k, val] of Object.entries(entity.fixed ?? {})) q = q.eq(k, val);
+    const { data, error } = await q.select(pk);
+    if (error) throw error;
+    if (!data?.length) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền sửa.");
+    if (revalidate) revalidatePath(revalidate);
+  }, "Đã ngừng sử dụng, mục này không còn hiện trong danh sách chọn.");
 }

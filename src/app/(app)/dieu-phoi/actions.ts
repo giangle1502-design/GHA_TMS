@@ -7,6 +7,7 @@ import { lastDayOfMonth, loadTrips, tripDay } from "@/lib/trip-counts";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadCustomFields, visibleCustomRows } from "@/lib/entities/server";
 import { assertActiveRefs } from "@/lib/entities/active-check";
+import { splitPlateFromDriver } from "@/lib/plate-in-driver";
 import { compactUpper, moduleCustomFields, parseNumberVN, splitCustom, validateRecord } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
 
@@ -308,9 +309,18 @@ async function insertShipments(
   }
   for (const [i, rows] of fees.entries()) {
     if (!rows.length || !created.shipments[i]) continue;
+    // Phí CSDL tự thêm lúc tạo chuyến (phụ thu vé mặc định theo cảng, SQL 9042): giữ lại nếu form chưa có loại phí đó
+    const { data: auto } = await supabase.from("shipment_fees").select("fee_type_id, amount, note").eq("shipment_id", created.shipments[i].id);
+    const have = new Set(rows.map((r) => r.fee_type_id));
+    const merged = [
+      ...rows,
+      ...((auto ?? []) as { fee_type_id: string; amount: number; note: string | null }[])
+        .filter((a) => !have.has(a.fee_type_id))
+        .map((a) => ({ fee_type_id: a.fee_type_id, amount: a.amount, note: a.note ?? "", declaration_type_id: "", ref_no: "", quantity: "", unit_price: "" })),
+    ];
     const r = await supabase.rpc("set_shipment_fees", {
       p_shipment_id: created.shipments[i].id,
-      p_fees: rows,
+      p_fees: merged,
     });
     if (r.error) created.itemsError = `Chưa lưu được phí thu khách của chuyến ${created.shipments[i].shipment_code}: ${toUserMessage(r.error)}. Mở chi tiết chuyến để nhập lại.`;
   }
@@ -326,6 +336,9 @@ const orderSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   notes: z.string().max(2000).optional(),
+  /** Số đơn hàng / số phiếu xuất của khách (đọc từ ảnh biên bản giao hàng) */
+  refNo: z.string().trim().max(100).optional(),
+  voucherNo: z.string().trim().max(100).optional(),
   custom: z.record(z.string(), z.unknown()).optional(),
   shipments: z.array(shipmentSchema).min(1, "Đơn hàng phải có ít nhất một chuyến").max(100, "Mỗi lần tạo tối đa 100 chuyến"),
   /** Thứ tự mới của các chuyến đã có của xe trong cùng ngày */
@@ -378,6 +391,13 @@ export async function createOrder(input: CreateOrderInput): Promise<
           custom_fields: orderCustom,
         };
     const created = await insertShipments(supabase, order, d.shipments, shipFields, itemFields, (i) => `Chuyến ${i + 1}`);
+    if (!d.orderId && (d.refNo || d.voucherNo)) {
+      // Lỗi ở đây không làm mất đơn: số đơn hàng / số phiếu vẫn nằm trong ghi chú đơn
+      await supabase
+        .from("transport_orders")
+        .update({ ...(d.refNo ? { ref_no: d.refNo } : {}), ...(d.voucherNo ? { voucher_no: d.voucherNo } : {}) })
+        .eq("id", created.order_id);
+    }
     // Thứ tự chuyến của xe trong ngày (khi xe chạy nhiều chuyến cùng ngày); chuyến trả về theo đúng thứ tự gửi lên
     await setDayOrders(supabase, [
       ...(d.otherOrders ?? []),
@@ -627,7 +647,10 @@ export async function assignShipment3pl(input: z.input<typeof assign3plSchema>):
     await requirePermission("dispatch.update");
     const p = assign3plSchema.safeParse(input);
     if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
-    const d = p.data;
+    // Số xe gõ nhầm vào ô Tài xế: chuyển sang Số xe (nếu không, chuyến không gắn xe, app tài xế không thấy)
+    const fix = splitPlateFromDriver(p.data.plate, p.data.driverName);
+    if (fix.error) throw new ActionError(fix.error);
+    const d = { ...p.data, plate: fix.plate ?? undefined, driverName: fix.driverName ?? undefined };
     const supabase = await createClient();
     if (carrierOnly) {
       await saveCarrierOnly(supabase, d.shipmentId, d.supplierId);
@@ -690,6 +713,94 @@ export async function setShipment3plPlate(input: z.input<typeof plate3plSchema>)
     revalidatePath("/chuyen-xe", "layout");
     return { plate: plate || null };
   }, input.plate.trim() ? "Đã lưu số xe 3PL." : "Đã bỏ số xe, giữ nhà xe 3PL.");
+}
+
+const carrier3plSchema = z.object({ shipmentId: uuid, supplierId: uuid });
+
+/**
+ * Chọn / đổi nhà xe 3PL ngay trên dòng Điều phối. Chuyến đang có số xe, tài xế 3PL thì giữ lại và chuyển sang nhà xe mới;
+ * chuyến đang chạy xe nội bộ (hoặc chưa phân công) thì chỉ lưu nhà xe, số xe nhập sau (quy tắc 3PL trước, số xe sau).
+ */
+export async function setShipmentCarrier3pl(input: z.input<typeof carrier3plSchema>): Promise<ActionResult> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    const p = carrier3plSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("shipment_3pl_info", { p_shipment_id: d.shipmentId });
+    if (error) throw error;
+    const info = data as Shipment3plInfo | null;
+    if (info?.supplier_id === d.supplierId) return;
+    const keep = info?.is_3pl && (info.plate || info.driver_name || info.driver_phone);
+    if (!keep) await saveCarrierOnly(supabase, d.shipmentId, d.supplierId);
+    else {
+      const { data: s } = await supabase.from("shipments").select("status").eq("id", d.shipmentId).maybeSingle();
+      if (!s || !ASSIGNABLE.includes(s.status as string)) throw new ActionError("Chỉ đổi nhà xe 3PL khi chuyến chưa chạy (Nháp, Chờ tài xế nhận, Tài xế đã nhận).");
+      const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
+        p_shipment_id: d.shipmentId,
+        p_supplier_id: d.supplierId,
+        p_plate: info.plate || null,
+        p_driver_name: info.driver_name || null,
+        p_driver_phone: info.driver_phone || null,
+        p_national_id: info.national_id || null,
+        p_license_no: info.license_no || null,
+      });
+      if (e2) throw e2;
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+  }, "Đã lưu nhà xe 3PL.");
+}
+
+const driver3plSchema = z.object({ shipmentId: uuid, driverName: z.string().trim().max(150), driverPhone: z.string().trim().max(20).optional() });
+
+/** Gõ tên (và SĐT) tài xế 3PL ngay trên dòng Điều phối; giữ nhà xe, số xe đang ghi */
+export async function setShipment3plDriver(input: z.input<typeof driver3plSchema>): Promise<ActionResult> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    const p = driver3plSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("shipment_3pl_info", { p_shipment_id: d.shipmentId });
+    if (error) throw error;
+    const info = data as Shipment3plInfo | null;
+    if (!info?.supplier_id) throw new ActionError("Chuyến chưa chỉ định nhà xe 3PL: chọn ở cột Nhà xe 3PL trước.");
+    // Số xe gõ nhầm vào ô Tài xế: chuyển sang Số xe (nếu không, chuyến không gắn xe, app tài xế không thấy)
+    const fix = splitPlateFromDriver(info.is_3pl ? info.plate : null, d.driverName);
+    if (fix.error) throw new ActionError(fix.error);
+    const plate = fix.plate;
+    const driverName = fix.driverName ?? "";
+    const phone = d.driverPhone ?? (info.is_3pl ? info.driver_phone : null);
+    if (!plate && !driverName && !phone) await saveCarrierOnly(supabase, d.shipmentId, info.supplier_id);
+    else {
+      const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
+        p_shipment_id: d.shipmentId,
+        p_supplier_id: info.supplier_id,
+        p_plate: plate || null,
+        p_driver_name: driverName || null,
+        p_driver_phone: phone || null,
+        p_national_id: info.is_3pl ? info.national_id || null : null,
+        p_license_no: info.is_3pl ? info.license_no || null : null,
+      });
+      if (e2) throw e2;
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+  }, "Đã lưu tài xế 3PL.");
+}
+
+/** Số xe đã đăng ký / đã chạy của nhà xe 3PL (để gợi ý ở ô Số xe trên Điều phối, Quản lý chuyến) */
+export async function carrierPlates(input: { supplierId: string }): Promise<ActionResult<string[]>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    if (!uuid.safeParse(input.supplierId).success) return [];
+    const supabase = await createClient();
+    const { data, error } = await supabase.from("vehicles").select("plate_number").eq("supplier_id", input.supplierId).is("archived_at", null).order("plate_number").limit(200);
+    if (error) throw error;
+    return [...new Set((data ?? []).map((v) => String(v.plate_number ?? "")).filter(Boolean))];
+  });
 }
 
 /** Khách thanh toán mặc định trong hồ sơ khách hàng, để tự điền vào đơn hàng */
@@ -1489,6 +1600,85 @@ export async function deleteCancelledShipments(input: z.input<typeof deleteCance
   });
 }
 
+const purgeSchema = z.object({
+  ids: z.array(uuid).min(1, "Chưa chọn chuyến nào").max(500, "Mỗi lần xóa tối đa 500 chuyến"),
+  reason: z.string().trim().min(3, "Nhập lý do xóa (ít nhất 3 ký tự)").max(500, "Lý do tối đa 500 ký tự"),
+  confirm: z.string().max(20),
+});
+export type PurgePreviewRow = {
+  id: string;
+  code: string;
+  status: string;
+  reason: string | null;
+  fees: number;
+  carrier_costs: number;
+  payables: number;
+  expenses: number;
+  stock: number;
+};
+
+/** Xem trước khi xóa hẳn chuyến (tạo nhầm / trùng): chuyến nào xóa được, chuyến nào giữ lại và lý do (SQL 9062) */
+export async function purgeShipmentsPreview(ids: string[]): Promise<ActionResult<PurgePreviewRow[]>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.delete", "shipments.delete");
+    const p = z.array(uuid).min(1).max(500).safeParse(ids);
+    if (!p.success) throw new ActionError("Dữ liệu không hợp lệ");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("purge_shipments_preview", { p_ids: p.data });
+    if (error) {
+      if (/purge_shipments_preview/.test(error.message)) throw new ActionError("CSDL chưa nâng cấp: chạy file SQL 9062 trên Supabase rồi thử lại.");
+      throw error;
+    }
+    return (data ?? []) as PurgePreviewRow[];
+  });
+}
+
+/** Xóa hẳn chuyến tạo nhầm / trùng ở mọi trạng thái (kể cả đã hoàn thành), kèm phí, chi phí 3PL, công nợ chưa trả, phiếu kho tự động */
+export async function purgeShipments(input: z.input<typeof purgeSchema>): Promise<ActionResult<DeleteCancelledResult>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.delete", "shipments.delete");
+    const p = purgeSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    if (p.data.confirm.trim().toUpperCase() !== "XOA") throw new ActionError("Gõ XOA để xác nhận xóa vĩnh viễn.");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("purge_shipments", { p_ids: p.data.ids, p_reason: p.data.reason, p_confirm: p.data.confirm });
+    if (error) throw error;
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+    revalidatePath("/bao-cao", "layout");
+    revalidatePath("/thue-ngoai", "layout");
+    return data as DeleteCancelledResult;
+  });
+}
+
+const noChargeSchema = z.object({
+  shipmentId: uuid,
+  on: z.boolean(),
+  reason: z.string().trim().max(500, "Lý do tối đa 500 ký tự").optional(),
+});
+
+/** Tick / bỏ tick "Không tính tiền khách" (chuyến lỗi do GHA): cước + phí thu khách về 0, chi phí giữ nguyên (SQL 9062) */
+export async function setShipmentNoCharge(input: z.input<typeof noChargeSchema>): Promise<ActionResult> {
+  return runAction(
+    async () => {
+      await requirePermission("dispatch.update", "shipments.update", "receivables.create");
+      const p = noChargeSchema.safeParse(input);
+      if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+      if (p.data.on && (p.data.reason ?? "").length < 3) throw new ActionError("Nhập lý do không tính tiền khách (ít nhất 3 ký tự).");
+      const supabase = await createClient();
+      const { error } = await supabase.rpc("set_shipment_no_charge", { p_shipment_id: p.data.shipmentId, p_on: p.data.on, p_reason: p.data.reason ?? null });
+      if (error) {
+        if (/set_shipment_no_charge/.test(error.message)) throw new ActionError("CSDL chưa nâng cấp: chạy file SQL 9062 trên Supabase rồi thử lại.");
+        throw error;
+      }
+      revalidatePath("/dieu-phoi", "layout");
+      revalidatePath("/chuyen-xe", "layout");
+      revalidatePath("/bao-cao", "layout");
+    },
+    input.on ? "Đã đánh dấu Không tính tiền khách: cước và phí thu khách về 0, chi phí giữ nguyên." : "Đã bỏ Không tính tiền khách, cước cũ được trả lại.",
+  );
+}
+
 const crewSchema = z.object({
   shipmentId: uuid,
   vehicleId: uuid,
@@ -1520,6 +1710,68 @@ export async function unacceptShipment(input: z.input<typeof crewSchema>): Promi
     revalidatePath("/dieu-phoi", "layout");
     revalidatePath("/chuyen-xe", "layout");
   }, "Đã hủy nhận xe. Chuyến về Chờ tài xế nhận trên xe mới.");
+}
+
+const releaseSchema = z.object({
+  shipmentId: uuid,
+  reason: z.string().trim().min(3, "Nhập lý do hủy nhận chuyến (ít nhất 3 ký tự)").max(500, "Lý do tối đa 500 ký tự"),
+  /** Nhà xe 3PL mới (bỏ trống = chọn sau) */
+  supplierId: optUuid,
+  /** Đổi nhà xe: xóa chi phí 3PL đã nhập của nhà xe cũ (mặc định có) */
+  clearCarrierCosts: z.boolean().optional(),
+  /** Đã biết số xe / tài xế của nhà xe mới: giao luôn */
+  plate: z.string().trim().max(20).optional(),
+  driverName: z.string().trim().max(150).optional(),
+  driverPhone: z.string().trim().max(20).optional(),
+});
+
+export type ReleaseResult = { codes: string[]; newCarrier: string | null; costsRemoved: number; assigned: boolean };
+
+/**
+ * Hủy nhận chuyến: tài xế / nhà xe 3PL đã nhận nhưng không đi. Gỡ xe, tài xế, phân công (cả nhóm ghép xe),
+ * chuyến về Nháp; gắn nhà xe 3PL mới nếu chọn, có số xe / tài xế thì giao luôn. Bắt buộc lý do, ghi nhật ký.
+ */
+export async function releaseShipment(input: z.input<typeof releaseSchema>): Promise<ActionResult<ReleaseResult>> {
+  return runAction(async () => {
+    await requirePermission("dispatch.update");
+    const p = releaseSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("release_shipment", {
+      p_shipment_id: d.shipmentId,
+      p_reason: d.reason,
+      p_supplier_id: d.supplierId ?? null,
+      p_clear_carrier_costs: d.clearCarrierCosts ?? true,
+    });
+    if (error) {
+      if (error.code === "PGRST202" || error.code === "42883") throw new ActionError("CSDL chưa nâng cấp Hủy nhận chuyến. Nhờ quản trị chạy SQL 9041_huy_nhan_chuyen.sql.");
+      throw error;
+    }
+    const r = (data ?? {}) as { codes?: string[]; new_carrier?: string | null; carrier_costs_removed?: number };
+    let assigned = false;
+    const fix = splitPlateFromDriver(d.plate, d.driverName);
+    if (!fix.error) Object.assign(d, { plate: fix.plate ?? undefined, driverName: fix.driverName ?? undefined });
+    if (d.supplierId && (d.plate || d.driverName || d.driverPhone)) {
+      const { error: e2 } = await supabase.rpc("assign_shipment_3pl", {
+        p_shipment_id: d.shipmentId,
+        p_supplier_id: d.supplierId,
+        p_plate: d.plate || null,
+        p_driver_name: d.driverName || null,
+        p_driver_phone: d.driverPhone || null,
+        p_national_id: null,
+        p_license_no: null,
+      });
+      if (e2) throw new ActionError(`Đã hủy nhận chuyến và gắn nhà xe mới, nhưng chưa giao được số xe: ${toUserMessage(e2)}. Nhập số xe ở cột Số xe hoặc bấm Phân công.`);
+      assigned = true;
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+    revalidatePath("/thue-ngoai");
+    revalidatePath("/cong-no");
+    revalidatePath("/nha-xe");
+    return { codes: r.codes ?? [], newCarrier: r.new_carrier ?? null, costsRemoved: Number(r.carrier_costs_removed ?? 0), assigned };
+  }, "Đã hủy nhận chuyến.");
 }
 
 const correctCrewSchema = crewSchema.extend({
@@ -1641,6 +1893,7 @@ const quickEditSchema = z.discriminatedUnion("field", [
   z.object({ field: z.enum(["vehicle_type_id", "empty_return_location_id", "offroute_return_location_id"]), shipmentId: uuid, version: z.number().int(), value: uuid.or(z.literal("")) }),
   z.object({ field: z.literal("driver_id"), shipmentId: uuid, version: z.number().int(), value: uuid }),
   z.object({ field: z.literal("pricing_unit"), shipmentId: uuid, version: z.number().int(), value: z.enum(["trip", "km", "ton"]) }),
+  z.object({ field: z.literal("trip_order"), shipmentId: uuid, version: z.number().int(), value: z.number().int().min(1, "Thứ tự chuyến từ 1 đến 99").max(99, "Thứ tự chuyến từ 1 đến 99").nullable() }),
 ]);
 export type QuickEditInput = z.input<typeof quickEditSchema>;
 
@@ -1714,6 +1967,8 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
         throw new ActionError("Ngày giao dự kiến không được trước ngày nhận hàng.");
     } else if (d.field === "empty_return_location_id" || d.field === "offroute_return_location_id") {
       patch[d.field] = d.value || null;
+    } else if (d.field === "trip_order") {
+      patch.trip_order = d.value;
     } else if (d.field === "pricing_unit") {
       if (c.receivable_id) throw new ActionError("Chuyến đã lập công nợ: không sửa được giá (hủy phiếu công nợ trước).");
       patch.pricing_unit = d.value;

@@ -11,6 +11,9 @@ import { loadTableView } from "@/lib/entities/server";
 import { StockReport, type StockRow, type BinOption } from "./stock-report";
 import { ShipmentSuggestions, type SuggestionRow } from "./shipment-suggestions";
 import { ContTrips, type ContTrip } from "./cont-trips";
+import { StorageStatement, type PartyInfo } from "./storage-statement";
+import { OwnerTransfer, type OwnerEntry } from "./owner-transfer";
+import type { StorageEntry, StorageProduct } from "@/lib/inventory/storage-fee";
 
 export const metadata: Metadata = { title: "Kho GHA nhập xuất tồn" };
 
@@ -22,6 +25,8 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const TABS = [
   { key: "cont", label: "Cont về / đi trong ngày" },
   { key: "bao-cao", label: "Báo cáo xuất nhập tồn" },
+  { key: "luu-kho", label: "Bảng kê phí lưu kho" },
+  { key: "phap-nhan", label: "Chuyển pháp nhân" },
   { key: "chuyen", label: "Chuyến qua kho chờ lập phiếu" },
   { key: "stock_entries", label: "Phiếu nhập, xuất, tồn đầu kỳ" },
   { key: "warehouse_bins", label: "Vị trí kho" },
@@ -46,14 +51,18 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const canCreate = me.permissions.has("inventory.create");
 
   let body: React.ReactNode = null;
-  if (tab === "bao-cao" || tab === "chuyen" || tab === "cont") {
+  if (tab === "bao-cao" || tab === "chuyen" || tab === "cont" || tab === "luu-kho" || tab === "phap-nhan") {
     const supabase = await createClient();
     const binsRes = await supabase.from("warehouse_bins").select("id, code, name, warehouse_id, location_id, warehouses(name)").eq("is_active", true).order("sort_order").limit(500);
     if (binsRes.error) throw binsRes.error;
     const bins: BinOption[] = ((binsRes.data ?? []) as unknown as { id: string; code: string; name: string; warehouse_id: string; location_id: string | null; warehouses: { name: string } | null }[]).map(
       (b) => ({ id: b.id, code: b.code, name: b.name, warehouse_id: b.warehouse_id, warehouse_name: b.warehouses?.name ?? "", has_location: Boolean(b.location_id) }),
     );
-    if (tab === "cont") {
+    if (tab === "phap-nhan") {
+      body = await ownerBody(supabase, me.id, tu, den, bins, me.permissions.has("inventory.update"));
+    } else if (tab === "luu-kho") {
+      body = await storageBody(supabase, me.id, sp, tu, den, bins);
+    } else if (tab === "cont") {
       const cont = one(sp.cont).trim().slice(0, 30);
       const [res, view] = await Promise.all([
         supabase.rpc("stock_trips_by_date", { p_from: tu, p_to: den, p_container: cont || null }),
@@ -121,4 +130,139 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
       {body}
     </>
   );
+}
+
+type Supa = Awaited<ReturnType<typeof createClient>>;
+
+/** Bảng kê phí lưu kho: khách hàng (tồn đến hết ngày hôm trước) hoặc 3PL cho thuê kho (tồn cả phát sinh trong ngày) */
+async function storageBody(supabase: Supa, userId: string, sp: SP, tu: string, den: string, bins: BinOption[]) {
+  const loai = one(sp.loai) === "3pl" ? "3pl" : "khach";
+  const kh = UUID.test(one(sp.kh)) ? one(sp.kh) : "";
+  let ncc = UUID.test(one(sp.ncc)) ? one(sp.ncc) : "";
+  const bin = UUID.test(one(sp.vt)) ? one(sp.vt) : "";
+  const byBin = one(sp.gop) !== "1";
+  // Tối đa 92 ngày một bảng kê
+  const maxDen = new Date(`${tu}T00:00:00Z`);
+  maxDen.setUTCDate(maxDen.getUTCDate() + 91);
+  if (den > maxDen.toISOString().slice(0, 10)) den = maxDen.toISOString().slice(0, 10);
+
+  // Mọi phiếu đến hết ngày cuối kỳ (tồn đầu kỳ = cộng dồn từ trước), đọc theo trang 1,000 dòng
+  const entries: StorageEntry[] = [];
+  for (let from = 0; from < 50000; from += 1000) {
+    const { data, error } = await supabase
+      .from("stock_entries")
+      .select("id, entry_date, kind, voucher_no, bin_id, to_bin_id, product_id, quantity, owner_customer_id, ref_no, partner, notes")
+      .lte("entry_date", den)
+      .order("entry_date")
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw error;
+    entries.push(...((data ?? []) as StorageEntry[]));
+    if ((data ?? []).length < 1000) break;
+  }
+  const productIds = [...new Set(entries.map((e) => e.product_id))];
+  const ownerIds = [...new Set([...entries.map((e) => e.owner_customer_id).filter(Boolean), kh].filter(Boolean))] as string[];
+  const [prodRes, custRes, supRes, view] = await Promise.all([
+    productIds.length ? supabase.from("products").select("id, code, name, unit").in("id", productIds) : Promise.resolve({ data: [], error: null }),
+    ownerIds.length ? supabase.from("customers").select("id, code, name, tax_code, billing_address").in("id", ownerIds) : Promise.resolve({ data: [], error: null }),
+    loai === "3pl"
+      ? ncc
+        ? supabase.from("suppliers").select("id, code, name, tax_code, address").eq("id", ncc).limit(1)
+        : supabase.from("suppliers").select("id, code, name, tax_code, address").ilike("name", "%hải quân%").limit(1)
+      : Promise.resolve({ data: [], error: null }),
+    loadTableView(supabase, loai === "3pl" ? "storage_fee_3pl" : "storage_fee_customer", userId),
+  ]);
+  if (prodRes.error) throw prodRes.error;
+  if (custRes.error) throw custRes.error;
+  if (supRes.error) throw supRes.error;
+  const sup = ((supRes.data ?? []) as { id: string; code: string; name: string; tax_code: string | null; address: string | null }[])[0];
+  if (!ncc && sup) ncc = sup.id;
+  const customers: PartyInfo[] = ((custRes.data ?? []) as { id: string; code: string; name: string; tax_code: string | null; billing_address: string | null }[]).map((c) => ({
+    id: c.id,
+    code: c.code,
+    name: c.name,
+    tax_code: c.tax_code,
+    address: c.billing_address,
+  }));
+  const supplier: PartyInfo | null = sup ? { id: sup.id, code: sup.code, name: sup.name, tax_code: sup.tax_code, address: sup.address } : null;
+  return (
+    <StorageStatement
+      key={`${loai}-${tu}-${den}-${kh}-${ncc}-${bin}-${byBin}`}
+      loai={loai}
+      tu={tu}
+      den={den}
+      kh={kh}
+      ncc={ncc}
+      bin={bin}
+      byBin={byBin}
+      bins={bins}
+      entries={entries}
+      products={(prodRes.data ?? []) as StorageProduct[]}
+      customers={customers}
+      supplier={supplier}
+      view={view}
+    />
+  );
+}
+
+/** Chuyển pháp nhân: phiếu kho trong kỳ kèm công ty sở hữu hàng và khách trên đơn */
+async function ownerBody(supabase: Supa, userId: string, tu: string, den: string, bins: BinOption[], canUpdate: boolean) {
+  type E = { id: string; entry_date: string; voucher_no: string; kind: string; bin_id: string | null; to_bin_id: string | null; product_id: string; quantity: number; unit: string | null; owner_customer_id: string | null; shipment_id: string | null; source: string; ref_no: string | null; partner: string | null; notes: string | null; pickup_location_id: string | null; delivery_location_id: string | null; order_customer_id: string | null };
+  const entries: E[] = [];
+  for (let from = 0; from < 20000; from += 1000) {
+    const { data, error } = await supabase
+      .from("stock_entries")
+      .select("id, entry_date, kind, voucher_no, bin_id, to_bin_id, product_id, quantity, unit, owner_customer_id, shipment_id, source, ref_no, partner, notes, pickup_location_id, delivery_location_id, order_customer_id")
+      .gte("entry_date", tu)
+      .lte("entry_date", den)
+      .order("entry_date", { ascending: false })
+      .order("voucher_no")
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw error;
+    entries.push(...((data ?? []) as E[]));
+    if ((data ?? []).length < 1000) break;
+  }
+  const productIds = [...new Set(entries.map((e) => e.product_id))];
+  const locIds = [...new Set(entries.flatMap((e) => [e.pickup_location_id, e.delivery_location_id]).filter(Boolean))] as string[];
+  const custIds = [...new Set(entries.flatMap((e) => [e.owner_customer_id, e.order_customer_id]).filter(Boolean))] as string[];
+  const [prodRes, locRes, custRes, view] = await Promise.all([
+    productIds.length ? supabase.from("products").select("id, code, name").in("id", productIds) : Promise.resolve({ data: [], error: null }),
+    locIds.length ? supabase.from("locations").select("id, name").in("id", locIds) : Promise.resolve({ data: [], error: null }),
+    custIds.length ? supabase.from("customers").select("id, code, name").in("id", custIds) : Promise.resolve({ data: [], error: null }),
+    loadTableView(supabase, "stock_owner_transfer", userId),
+  ]);
+  if (prodRes.error) throw prodRes.error;
+  if (locRes.error) throw locRes.error;
+  if (custRes.error) throw custRes.error;
+  const loc = new Map(((locRes.data ?? []) as { id: string; name: string }[]).map((x) => [x.id, x.name]));
+  const cust = new Map(((custRes.data ?? []) as { id: string; code: string; name: string }[]).map((c) => [c.id, c]));
+  const prod = new Map(((prodRes.data ?? []) as { id: string; code: string; name: string }[]).map((x) => [x.id, x]));
+  const rows: OwnerEntry[] = entries.map((e) => {
+    const oc = e.order_customer_id;
+    const owner = e.owner_customer_id ? cust.get(e.owner_customer_id) : undefined;
+    return {
+      id: e.id,
+      entry_date: e.entry_date,
+      voucher_no: e.voucher_no,
+      kind: e.kind,
+      bin_id: e.bin_id,
+      to_bin_id: e.to_bin_id,
+      product_code: prod.get(e.product_id)?.code ?? "?",
+      product_name: prod.get(e.product_id)?.name ?? "",
+      quantity: Number(e.quantity),
+      unit: e.unit,
+      owner_customer_id: e.owner_customer_id,
+      owner_code: owner?.code ?? "",
+      owner_name: owner?.name ?? "",
+      order_customer: oc ? (cust.get(oc)?.name ?? "") : "",
+      pickup_name: e.pickup_location_id ? (loc.get(e.pickup_location_id) ?? "") : "",
+      delivery_name: e.delivery_location_id ? (loc.get(e.delivery_location_id) ?? "") : "",
+      source: e.source,
+      ref_no: e.ref_no,
+      partner: e.partner,
+      notes: e.notes,
+    };
+  });
+  return <OwnerTransfer tu={tu} den={den} rows={rows} bins={bins} canUpdate={canUpdate} view={view} />;
 }

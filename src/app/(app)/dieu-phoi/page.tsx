@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
-import { attachDriverPay } from "@/lib/driver-pay";
-import { attachContainerNo } from "@/lib/shipment-container";
+import { Suspense } from "react";
+import { StockBinReminderAsync } from "@/components/inventory/stock-bin-reminder";
+import { DispatchReminders } from "@/components/dispatch/dispatch-reminders";
+import { attachContainerNo, attachPayAndContainer } from "@/lib/shipment-container";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Ban, Plus, Truck, ListChecks, ListOrdered, FileSpreadsheet, ClipboardPaste } from "lucide-react";
@@ -11,8 +13,8 @@ import { SHIPMENT_STATUS } from "@/lib/status";
 import { TONE_BADGE } from "@/lib/tones";
 import { isLate, SHIPMENT_ADV_FIELDS, type ShipmentListRow } from "@/lib/shipments";
 import { isUuid } from "@/lib/entities/record";
-import { loadTableView } from "@/lib/entities/server";
-import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields } from "@/lib/shipments-query";
+import { loadCustomFields, loadTableView } from "@/lib/entities/server";
+import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, driverAppCarrierIds, parseShipmentFilters, shipmentCustomFields, shipmentIdsByContainer } from "@/lib/shipments-query";
 import { loadFreeVehicles } from "@/lib/free-vehicles";
 import { dispatchExtraColumns } from "@/lib/dispatch-columns";
 import { PageHeader } from "@/components/layout/page-header";
@@ -27,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { ReportLinks } from "@/components/reports/report-links";
 import { TripApprovalButtons } from "@/components/dispatch/trip-approval";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
+import { ContainerOrderButton } from "@/components/dispatch/container-order-button";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
 import { DayPlanButton } from "@/components/dispatch/day-plan-button";
@@ -43,14 +46,19 @@ type SP = Record<string, string | string[] | undefined>;
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 export default async function Page({ searchParams }: { searchParams: Promise<SP> }) {
-  const me = await requirePagePermission("dispatch.view");
-  const raw = await searchParams;
+  const supabase = await createClient();
+  // Đọc quyền người dùng và trường bổ sung cùng lúc (trường bổ sung được ghi nhớ, các bước sau dùng lại)
+  const [me, raw] = await Promise.all([
+    requirePagePermission("dispatch.view"),
+    searchParams,
+    loadCustomFields(supabase, "shipments"),
+    loadCustomFields(supabase, "transport_orders"),
+  ]);
   const today = todayVN();
   // Mặc định hôm nay; ?ngay= (liên kết cũ) = một ngày
   const ngay = one(raw.ngay);
   const tuRaw = one(raw.tu) ?? (ngay && YMD.test(ngay) ? ngay : today);
   const denRaw = one(raw.den) ?? tuRaw;
-  const supabase = await createClient();
   const custom = await shipmentCustomFields(supabase, me.permissions);
   const f = parseShipmentFilters({ ...raw, tu: tuRaw, den: denRaw }, custom.adv);
   if (f.den > addDaysYMD(f.tu, MAX_SPAN - 1)) f.den = addDaysYMD(f.tu, MAX_SPAN - 1);
@@ -66,6 +74,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   // Lọc, sắp xếp theo nhà xe 3PL: chỉ người có quyền xem 3PL (tài khoản khách không thấy)
   const canView3pl = me.permissions.has("carriers.view");
   if (!canView3pl) f.pl = "";
+  // Ô Tìm kiếm tìm cả Số cont (cột không có trong view shipment_list)
+  if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
 
   // Chuyến hủy không hiện ở Điều phối: xem và khôi phục ở danh sách Chuyến hủy
   let listQ = applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" }).neq("status", "cancelled");
@@ -76,7 +86,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   let cancelQ = applyShipmentFilters(supabase.from("shipment_list").select("id", { count: "exact", head: true }), { ...f, tt: "" }).eq("status", "cancelled");
   if (xe) cancelQ = cancelQ.eq("vehicle_id", xe);
   if (tx) cancelQ = cancelQ.eq("driver_id", tx);
-  const [listRes, upcomingRes, free, view, advLabels, approvalRes, delegationRes, attPendingRes, routeGapRes, cancelRes, carriers, plName] = await Promise.all([
+  const [listRes, upcomingRes, free, view, advLabels, approvalRes, delegationRes, cancelRes, carriers, plName, driverAppIds] = await Promise.all([
     listQ.order("pickup_at").order("shipment_code").limit(MAX_ROWS),
     // Chuyến chưa phân công ở ngoài khoảng ngày đang xem (từ hôm nay trở đi)
     supabase
@@ -99,26 +109,29 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
       .order("pickup_at")
       .limit(200),
     supabase.rpc("trip_delegation_info"),
-    supabase.rpc("attendance_pending_count"),
-    supabase.rpc("route_pay_gap_count"),
     cancelQ,
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
+    driverAppCarrierIds(supabase),
   ]);
   const cancelledCount = cancelRes.count ?? 0;
-  // Lỗi (ví dụ DB chưa nâng cấp chấm công) thì bỏ qua, không chặn màn Điều phối
-  const attPending = attPendingRes.error ? 0 : Number(attPendingRes.data ?? 0);
-  const routeGaps = routeGapRes.error ? 0 : Number(routeGapRes.data ?? 0);
   const delegation = (delegationRes.data ?? null) as DelegationInfo | null;
   if (listRes.error) throw listRes.error;
   if (upcomingRes.error) throw upcomingRes.error;
-  const all = await attachContainerNo(supabase, await attachDriverPay(supabase, (listRes.data ?? []) as ShipmentListRow[]));
+  const listRows = (listRes.data ?? []) as ShipmentListRow[];
+  const upcomingRows = (upcomingRes.data ?? []) as ShipmentListRow[];
+  // Lương chuyến, Số cont, cột bổ sung: chạy song song (trước đây nối tiếp từng bước)
+  const [all, upcomingAll, extras] = await Promise.all([
+    attachPayAndContainer(supabase, listRows),
+    attachContainerNo(supabase, upcomingRows),
+    xem ? Promise.resolve({ columns: [], values: {} }) : dispatchExtraColumns(supabase, me.permissions, [...listRows, ...upcomingRows]),
+  ]);
   const term = f.q.toLowerCase();
-  const upcoming = (await attachContainerNo(supabase, (upcomingRes.data ?? []) as ShipmentListRow[])).filter(
+  const upcoming = upcomingAll.filter(
     (r) =>
       (!f.kh || r.customer_id === f.kh) &&
       (!f.pl || (f.pl === "3pl" ? Boolean(r.carrier_supplier_id) : f.pl === "noi-bo" ? !r.carrier_supplier_id : r.carrier_supplier_id === f.pl)) &&
-      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes].some((v) => v?.toLowerCase().includes(term))),
+      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes, r.container_no, r.container_order_no].some((v) => v?.toLowerCase().includes(term))),
   );
   // Chuyến đã giao (chờ quyết toán, đã đóng) không còn việc điều phối: ẩn khỏi danh sách mặc định, xem ở tab trạng thái
   const DONE = ["driver_completed", "closed"];
@@ -138,8 +151,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   const approvalCount = all.filter((r) => r.dispatch_approval === "pending" || r.dispatch_approval === "rejected").length;
   const pendingAll = (approvalRes.data ?? []) as { id: string; dispatch_approval_request_id: string | null; can_approve_dispatch: boolean }[];
   const myApprovals = pendingAll.filter((r) => r.can_approve_dispatch && r.dispatch_approval_request_id).map((r) => r.dispatch_approval_request_id!);
-  const extras = xem ? { columns: [], values: {} } : await dispatchExtraColumns(supabase, me.permissions, [...all, ...upcoming]);
-  const tableProps = { view, extraColumns: extras.columns, extraValues: extras.values, canAddField: me.permissions.has("fields.configure") };
+  const tableProps = {
+    view,
+    extraColumns: extras.columns,
+    extraValues: extras.values,
+    canAddField: me.permissions.has("fields.configure"),
+    driverAppCarrierIds: driverAppIds,
+    canUpload: me.permissions.has("documents.create"),
+  };
   const counts = Object.fromEntries(SHIPMENT_STATUS.filter((s) => s.value !== "cancelled").map((s) => [s.value, all.filter((r) => r.status === s.value).length]));
   const freeCount = free.filter((v) => v.free_days > 0).length;
   const filtered = Boolean(f.kh || xe || tx || f.pl || f.q || f.adv.length);
@@ -201,6 +220,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
             {!xem ? (
               <DriverInfoButton variant="outline" shipmentIds={shareIds} label={`Thông tin tài xế (${shareIds.length} chuyến)`} canFill={canFillDriver} />
             ) : null}
+            {!xem && (me.permissions.has("dispatch.update") || me.permissions.has("shipments.update")) ? <ContainerOrderButton /> : null}
             {!xem ? <DeliveryNoteButton ids={noteIds} /> : null}
             {!xem && yardIds.length ? <DeliveryNoteButton confirm ids={yardIds} /> : null}
             {canCreate ? (
@@ -230,26 +250,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
 
       <DelegateNotice info={delegation} />
-      {routeGaps > 0 ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
-          <span>
-            <b>{routeGaps}</b> tuyến mới (có chuyến trong 30 ngày) chưa có giá lương chuyến riêng, đang lấy giá mặc định hoặc chưa có giá.
-          </span>
-          <Link href="/dieu-phoi/tuyen-chua-gia" className="font-medium text-primary hover:underline">
-            Điền giá lương chuyến
-          </Link>
-        </div>
-      ) : null}
-      {attPending > 0 ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
-          <span>
-            <b>{attPending}</b> ngày công tài xế chờ xác nhận: tài xế không có chuyến và không có đơn xin nghỉ.
-          </span>
-          <Link href="/cham-cong" className="font-medium text-primary hover:underline">
-            Mở Chấm công tài xế để xác nhận
-          </Link>
-        </div>
-      ) : null}
+      {/* Các dòng nhắc nặng tải riêng: bảng điều phối hiện trước, không phải chờ */}
+      <Suspense fallback={null}>
+        <StockBinReminderAsync canStock={me.permissions.has("inventory.create")} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <DispatchReminders />
+      </Suspense>
       {pendingAll.length > 0 ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
           <span>

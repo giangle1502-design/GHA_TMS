@@ -11,7 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { SHIPMENT_ADV_FIELDS, SHIPMENT_DATETIME_FIELDS } from "@/lib/shipments";
 
 /** pl = lọc nhà xe 3PL: id nhà xe, "3pl" (mọi chuyến 3PL), "noi-bo" (chuyến xe nội bộ), "" (tất cả) */
-export type ShipmentFilters = { tu: string; den: string; tt: string; kh: string; q: string; pl: string; adv: string[]; extraAdv?: AdvField[] };
+export type ShipmentFilters = { tu: string; den: string; tt: string; kh: string; q: string; pl: string; adv: string[]; extraAdv?: AdvField[]; /** Id chuyến khớp Số cont (shipmentIdsByContainer) */ qIds?: string[] };
 
 /** Giá trị hợp lệ của bộ lọc nhà xe 3PL */
 export function parseCarrierFilter(v: string | undefined): string {
@@ -44,7 +44,7 @@ export function parseShipmentFilters(raw: SP, extraAdv: AdvField[] = []): Shipme
 
 /** Áp bộ lọc lên truy vấn view shipment_list */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { status?: boolean } = {}) {
+export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { status?: boolean; qIds?: string[] } = {}) {
   let q = query.gte("pickup_at", startOfDayVN(f.tu)).lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)));
   if (f.kh) q = q.eq("customer_id", f.kh);
   // Nhà xe 3PL (cột carrier_supplier_id của view, SQL 9018; người không xem được 3PL luôn thấy trống)
@@ -52,7 +52,11 @@ export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { sta
   else if (f.pl === "noi-bo") q = q.is("carrier_supplier_id", null);
   else if (f.pl) q = q.eq("carrier_supplier_id", f.pl);
   if (f.q) {
-    q = q.or(["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`).join(","));
+    const ors = ["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`);
+    // Chuyến khớp thêm theo cột không có trong view (ví dụ Số cont), tìm sẵn ở bảng shipments
+    const qIds = opts.qIds ?? f.qIds;
+    if (qIds?.length) ors.push(`id.in.(${qIds.join(",")})`);
+    q = q.or(ors.join(","));
   }
   if (f.adv.length) {
     const all = [...SHIPMENT_ADV_FIELDS, ...(f.extraAdv ?? [])];
@@ -103,6 +107,16 @@ export async function carrierName(supabase: SupabaseClient, id: string): Promise
   return (data?.name as string | undefined) ?? "";
 }
 
+/**
+ * Nhà xe 3PL để tài xế tự nhận, bắt đầu, hoàn thành trên app (bỏ tick "GHA nhận thay chuyến 3PL",
+ * VD Thành Cảnh, Thế Bùi): ẩn nút làm thay trên web. CSDL chưa nâng cấp 9040 thì coi như không có.
+ */
+export async function driverAppCarrierIds(supabase: SupabaseClient): Promise<string[]> {
+  const { data, error } = await supabase.from("suppliers").select("id").eq("gha_acts_for_driver", false);
+  if (error) return [];
+  return (data ?? []).map((r) => r.id as string);
+}
+
 /** Trường bổ sung của chuyến mà người dùng được xem: định nghĩa cột + trường tìm kiếm nâng cao */
 export async function shipmentCustomFields(supabase: SupabaseClient, perms: Set<string>) {
   const defs = moduleCustomFields("shipments", visibleCustomRows(await loadCustomFields(supabase, "shipments"), perms), perms);
@@ -119,4 +133,24 @@ export async function advRefLabels(supabase: SupabaseClient, adv: string[], all:
   });
   const labels = await resolveRefLabels(supabase, fields, conds.map((c) => ({ [c.field]: c.value })));
   return Object.assign({}, ...Object.values(labels)) as Record<string, string>;
+}
+
+/** Id chuyến có Số cont (shipments.container_no) hoặc Lệnh lấy cont chứa từ khóa, trong khoảng ngày nhận hàng; để ô Tìm kiếm tìm được theo số cont */
+export async function shipmentIdsByContainer(supabase: SupabaseClient, f: ShipmentFilters): Promise<string[]> {
+  const term = f.q.replace(/[\s\-._/]/g, "");
+  if (f.q.length < 3) return [];
+  const terms = [...new Set([f.q, term])].filter(Boolean);
+  const read = (cols: string[]) =>
+    supabase
+      .from("shipments")
+      .select("id")
+      .gte("pickup_at", startOfDayVN(f.tu))
+      .lt("pickup_at", startOfDayVN(addDaysYMD(f.den, 1)))
+      .or(cols.flatMap((c) => terms.map((t) => `${c}.ilike.*${t}*`)).join(","))
+      .limit(300);
+  let { data, error } = await read(["container_no", "container_order_no"]);
+  // CSDL chưa chạy SQL 9069 (chưa có cột lệnh): chỉ tìm theo số cont
+  if (error) ({ data, error } = await read(["container_no"]));
+  if (error) return [];
+  return (data ?? []).map((r: { id: string }) => r.id);
 }

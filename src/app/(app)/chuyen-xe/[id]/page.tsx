@@ -1,5 +1,7 @@
 import { withErrorDetail } from "@/components/layout/page-error-detail";
+import { bagCount, type BagProduct } from "@/lib/bags";
 import { isGhaYard } from "@/lib/delivery-note";
+import { deliveryWithCode } from "@/lib/freight-statement";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -14,14 +16,17 @@ import { formatDate, formatDateTime, formatNumber, formatVND } from "@/lib/forma
 import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipmentStatus } from "@/lib/status";
 import { isLate, type ShipmentListRow } from "@/lib/shipments";
 import { PageHeader } from "@/components/layout/page-header";
+import { returnLabel, safeReturnTo } from "@/lib/return-to";
 import { ClosePageButton } from "@/components/layout/close-page-button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/dispatch/status-badge";
 import { AssignDialog } from "@/components/dispatch/assign-dialog";
 import { CrewChangeDialog } from "@/components/dispatch/crew-change-dialog";
-import { CORRECT_CREW_STATUSES, UNACCEPT_STATUSES } from "@/lib/crew-change";
-import { CancelDialog, RestoreShipmentButton } from "@/components/dispatch/cancel-dialog";
+import { CORRECT_CREW_STATUSES, UNACCEPT_STATUSES, canReleaseShipment } from "@/lib/crew-change";
+import { ReleaseShipmentDialog } from "@/components/dispatch/release-dialog";
+import { CancelDialog, PurgeShipmentButton, RestoreShipmentButton } from "@/components/dispatch/cancel-dialog";
+import { NoChargeButton } from "@/components/dispatch/no-charge-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "@/components/dispatch/trip-approval";
 import { shipmentCustomFields } from "@/lib/shipments-query";
 import { CustomFieldsCard } from "./custom-fields-card";
@@ -71,6 +76,18 @@ type Extra = {
   expense_declared_at: string | null;
 };
 type History = { id: number; status_field: string; from_status: string | null; to_status: string; changed_by: string | null; changed_at: string; note: string | null };
+type Release = {
+  id: string;
+  from_status: string;
+  old_driver_name: string | null;
+  old_plate: string | null;
+  old_carrier_name: string | null;
+  new_carrier_name: string | null;
+  carrier_costs_removed: number;
+  reason: string;
+  released_by: string | null;
+  released_at: string;
+};
 type Assignment = {
   id: string;
   response: string;
@@ -139,20 +156,23 @@ function fmtChange(field: string, v: string | null): string {
 const EXTRA_COLS =
   "receivable_id, pricing_snapshot, cancel_reason, cancelled_at, created_at, created_by, arrived_pickup_at, departed_pickup_at, arrived_delivery_at, completed_at, actual_km, delivery_result, completion_note, expense_declaration, expense_declared_at, photo_skip_reason, pod_photo_required, dispatch_approved_by, dispatch_approved_at, dispatch_approved_on_behalf, carrier_supplier_id, carrier:suppliers(name), vehicle:vehicles!shipments_vehicle_id_fkey(ownership_type, supplier_id, supplier:suppliers(name))";
 
-export default async function Page(props: { params: Promise<{ id: string }> }) {
+type PageProps = { params: Promise<{ id: string }>; searchParams: Promise<{ ve?: string | string[] }> };
+
+export default async function Page(props: PageProps) {
   return withErrorDetail(() => PageInner(props));
 }
 
-async function PageInner({ params }: { params: Promise<{ id: string }> }) {
-  const me = await requirePagePermission("shipments.view", "dispatch.view");
-  const { id } = await params;
+async function PageInner({ params, searchParams }: PageProps) {
+  const [me, { id }, sp] = await Promise.all([requirePagePermission("shipments.view", "dispatch.view"), params, searchParams]);
+  // Mở từ Điều phối: Đóng quay về đúng Điều phối (bộ lọc, tab đang xem)
+  const ve = safeReturnTo(sp.ve);
   if (!isUuid(id)) notFound();
   const supabase = await createClient();
   const canExpenses = me.permissions.has("expenses.view");
   const canSeeCarrier =
     me.permissions.has("carriers.view" as never) && ["dispatch.view", "receivables.view", "reports.view", "expenses.view"].some((k) => me.permissions.has(k as never));
   const canSeePayable = me.permissions.has("receivables.view");
-  const [custom, rowRes, extraRes, histRes, asgRes, changeRes, expRes, docRes, itemRes, itemFieldRows, feeRes, profitRes] = await Promise.all([
+  const [custom, rowRes, extraRes, histRes, asgRes, changeRes, expRes, docRes, itemRes, itemFieldRows, feeRes, profitRes, releaseRes] = await Promise.all([
     shipmentCustomFields(supabase, me.permissions),
     supabase.from("shipment_list").select("*").eq("id", id).maybeSingle(),
     supabase
@@ -171,10 +191,16 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
       ? supabase.from("expense_list").select("id, code, category_name, group_name, group_sort, amount, status, paid_by, incurred_at, file_count, note, ref_no, approval_request_id, payroll_id").eq("shipment_id", id).order("incurred_at").order("code")
       : Promise.resolve({ data: [], error: null }),
     supabase.from("documents").select("id", { count: "exact", head: true }).eq("entity_type", "shipment").eq("entity_id", id).is("archived_at", null),
-    supabase.from("shipment_items").select("line_no, item_code, item_name, quantity, unit, bag_count, note, custom_fields").eq("shipment_id", id).order("line_no"),
+    supabase.from("shipment_items").select("line_no, item_code, item_name, quantity, unit, bag_count, note, custom_fields, product:products(unit, kg_per_unit, kg_per_bag)").eq("shipment_id", id).order("line_no"),
     loadCustomFields(supabase, "shipment_items"),
     supabase.from("shipment_fees").select("line_no, fee_type_id, fee_kind, amount, note, declaration_type_id, ref_no, quantity, unit_price, declaration:declaration_types(name), fee_type:fee_types(name, sort_order, is_loading, fee_group:fee_groups(id, name, report_role, sort_order))").eq("shipment_id", id).order("line_no"),
     canExpenses ? supabase.from("shipment_profit").select("*").eq("shipment_id", id).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    // Hủy nhận chuyến (SQL 9041; chưa chạy SQL thì bỏ qua)
+    supabase
+      .from("shipment_releases")
+      .select("id, from_status, old_driver_name, old_plate, old_carrier_name, new_carrier_name, carrier_costs_removed, reason, released_by, released_at")
+      .eq("shipment_id", id)
+      .order("released_at", { ascending: false }),
   ]);
   const [carrierRes, payableRes, feeDocRes, sheetRes, lockRes, methodRes] = await Promise.all([
     canSeeCarrier
@@ -234,6 +260,7 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
   if (!s || !x) notFound();
   const history = (histRes.data ?? []) as History[];
   const assignments = (asgRes.data ?? []) as unknown as Assignment[];
+  const releases = (releaseRes.error ? [] : (releaseRes.data ?? [])) as Release[];
   const changes = (changeRes.data ?? []) as Change[];
   if (expRes.error) throw expRes.error;
   const expenses = (expRes.data ?? []) as Expense[];
@@ -281,7 +308,7 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
   const costLines = [...expenses.filter((e) => e.status === "approved").reduce((m, e) => m.set(e.category_name, (m.get(e.category_name) ?? 0) + Number(e.amount)), new Map<string, number>())]
     .map(([name, amount]) => ({ name, amount }));
 
-  const actorIds = [...new Set([x.created_by, ...history.map((h) => h.changed_by), ...assignments.map((a) => a.assigned_by), x.dispatch_approved_by].filter((v): v is string => Boolean(v)))];
+  const actorIds = [...new Set([x.created_by, ...history.map((h) => h.changed_by), ...assignments.map((a) => a.assigned_by), ...releases.map((r) => r.released_by), x.dispatch_approved_by].filter((v): v is string => Boolean(v)))];
   const { data: nameRows } = actorIds.length ? await supabase.rpc("user_display_names", { p_ids: actorIds }) : { data: [] };
   const names = new Map(((nameRows ?? []) as { id: string; display_name: string }[]).map((n) => [n.id, n.display_name]));
   const who = (uid: string | null) => (uid ? (names.get(uid) ?? "Người dùng") : "Hệ thống");
@@ -291,21 +318,32 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
   const canCancel = (me.permissions.has("dispatch.delete") || me.permissions.has("shipments.delete")) && CANCELLABLE_STATUSES.includes(s.status);
   const unit = PRICING_UNITS[s.pricing_unit] ?? s.pricing_unit;
   const approvalBlocked = s.status === "assigned" && (s.dispatch_approval === "pending" || s.dispatch_approval === "rejected");
-  const canActForDriver =
-    me.permissions.has("dispatch.update") && Boolean(s.driver_id) && ["assigned", "accepted", "in_transit"].includes(s.status) && !approvalBlocked;
-  // Chuyến chạy nhà xe 3PL: xe thuê ngoài, xe có nhà xe, hoặc chuyến đã ghi nhà xe 3PL
+  // Nhà xe 3PL của chuyến: bỏ tick "GHA nhận thay chuyến 3PL" (Thành Cảnh, Thế Bùi) thì tài xế tự làm trên app
+  const carrierId = x.carrier_supplier_id ?? x.vehicle?.supplier_id ?? null;
   // Kho GHA của chuyến (chỉ người có quyền lập phiếu kho; CSDL chưa nâng cấp 9026 thì ẩn)
-  const stockRes = s.status !== "cancelled" && s.status !== "rejected" ? await stockTargetOptions({ shipmentId: s.id }) : null;
+  const [stockRes, carrierFlag] = await Promise.all([
+    s.status !== "cancelled" && s.status !== "rejected" ? stockTargetOptions({ shipmentId: s.id }) : Promise.resolve(null),
+    carrierId ? supabase.from("suppliers").select("name, gha_acts_for_driver").eq("id", carrierId).maybeSingle() : Promise.resolve(null),
+  ]);
+  const driverAppCarrier =
+    carrierFlag && !carrierFlag.error && carrierFlag.data && carrierFlag.data.gha_acts_for_driver === false ? String(carrierFlag.data.name ?? "") : null;
+  // Chuyến 3PL đã có số xe, chưa có tài xế: GHA nhận thay được (tự gắn tài xế đại diện nhà xe)
+  const plateOnly3pl = !s.driver_id && Boolean(s.vehicle_id && carrierId) && s.status === "draft";
+  const canActForDriver =
+    me.permissions.has("dispatch.update") &&
+    driverAppCarrier === null &&
+    ((Boolean(s.driver_id) && ["assigned", "accepted", "in_transit"].includes(s.status)) || plateOnly3pl) &&
+    !approvalBlocked;
   const stock = stockRes?.ok ? stockRes.data : null;
   const is3pl = x.vehicle?.ownership_type === "outsourced" || Boolean(x.vehicle?.supplier_id) || Boolean(x.carrier_supplier_id);
 
   return (
     <>
       {editRev !== null && s.status !== "cancelled" ? <ShipmentEditLock shipmentId={s.id} rev={editRev} /> : null}
-      <Link href="/chuyen-xe" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> Quản lý chuyến xe
+      <Link href={ve ?? "/chuyen-xe"} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="size-4" /> {ve ? returnLabel(ve) : "Quản lý chuyến xe"}
       </Link>
-      <ClosePageButton fallbackHref="/chuyen-xe" />
+      <ClosePageButton fallbackHref="/chuyen-xe" returnHref={ve} />
       <PageHeader
         title={`Chuyến ${s.shipment_code}`}
         description={
@@ -372,6 +410,18 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
                     />
                   ))
               : null}
+            {me.permissions.has("dispatch.update") && canReleaseShipment(s) ? (
+              <ReleaseShipmentDialog
+                variant="outline"
+                shipmentId={s.id}
+                shipmentCode={s.shipment_code}
+                plate={s.plate_number}
+                driverName={s.driver_name}
+                carrierName={x.carrier?.name ?? x.vehicle?.supplier?.name ?? null}
+                hasCarrier={Boolean(x.carrier_supplier_id)}
+                grouped={Boolean(s.load_group_id)}
+              />
+            ) : null}
             {s.status !== "cancelled" && me.permissions.has("dispatch.create") && me.permissions.has("dispatch.update") ? (
               <Button asChild variant="outline" title="Thêm một chuyến giống chuyến này vào cùng đơn (VD chia hàng cho xe 3PL khác)">
                 <Link href={`/dieu-phoi/don-hang/${s.order_id}/sua?nhanban=${s.id}`}>
@@ -379,13 +429,31 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
                 </Link>
               </Button>
             ) : null}
+            {s.status !== "cancelled" && !x.receivable_id && (me.permissions.has("dispatch.update") || me.permissions.has("shipments.update") || me.permissions.has("receivables.create")) ? (
+              <NoChargeButton shipmentId={s.id} shipmentCode={s.shipment_code} on={Boolean(s.no_charge)} reason={s.no_charge_reason} grouped={Boolean(s.load_group_id)} />
+            ) : null}
             {canCancel ? <CancelDialog shipmentId={s.id} shipmentCode={s.shipment_code} /> : null}
+            {me.permissions.has("dispatch.delete") || me.permissions.has("shipments.delete") ? (
+              <PurgeShipmentButton ids={[s.id]} label={`chuyến ${s.shipment_code}`} afterHref="/chuyen-xe" />
+            ) : null}
             {s.status === "cancelled" && (me.permissions.has("dispatch.delete") || me.permissions.has("shipments.delete")) ? (
               <RestoreShipmentButton shipmentId={s.id} shipmentCode={s.shipment_code} />
             ) : null}
           </>
         }
       />
+
+      {s.no_charge ? (
+        <p className="mb-4 rounded-lg border border-amber-400/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+          <b>Không tính tiền khách</b>: cước và phí thu khách của chuyến bằng 0, chi phí 3PL, tài xế, kho và phí chi hộ giữ nguyên.
+          {s.no_charge_reason ? (
+            <>
+              {" "}
+              Lý do: <b>{s.no_charge_reason}</b>
+            </>
+          ) : null}
+        </p>
+      ) : null}
 
       {s.status === "cancelled" ? (
         <p className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
@@ -439,7 +507,7 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
               <Item label="Khách hàng">{s.customer_name}</Item>
               <Item label="Tuyến">
                 <span className="flex flex-wrap items-center gap-1">
-                  {s.pickup_name} <ArrowRight className="size-3.5 text-muted-foreground" /> {s.delivery_name}
+                  {s.pickup_name} <ArrowRight className="size-3.5 text-muted-foreground" /> {deliveryWithCode(s.delivery_name, s.delivery_code)}
                 </span>
                 {snap.route_name ? (
                   <span className="text-xs text-muted-foreground">
@@ -689,6 +757,27 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
                 })}
               </ul>
             )}
+            {releases.length ? (
+              <div className="mt-4 border-t pt-3">
+                <div className="mb-2 text-sm font-semibold text-red-700">Hủy nhận chuyến ({releases.length})</div>
+                <ul className="space-y-3 text-sm">
+                  {releases.map((r) => (
+                    <li key={r.id}>
+                      <div>
+                        <b>{[r.old_plate, r.old_driver_name, canSeeCarrier && r.old_carrier_name ? `3PL ${r.old_carrier_name}` : null].filter(Boolean).join(" · ") || "Chưa có xe"}</b>
+                        <span className="text-muted-foreground"> ({shipmentStatus(r.from_status).label})</span>
+                        {canSeeCarrier && r.new_carrier_name ? <span> → 3PL {r.new_carrier_name}</span> : null}
+                      </div>
+                      <div className="text-xs">Lý do: {r.reason}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {formatDateTime(r.released_at)} bởi {who(r.released_by)}
+                        {canSeeCarrier && r.carrier_costs_removed > 0 ? ` · xóa ${formatNumber(r.carrier_costs_removed)} đ chi phí 3PL cũ` : ""}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
 
@@ -745,12 +834,17 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
               <ActForDriver
                 shipmentId={s.id}
                 code={s.shipment_code}
-                status={s.status}
-                driverName={s.driver_name ?? ""}
+                status={plateOnly3pl ? "assigned" : s.status}
+                driverName={s.driver_name ?? "của nhà xe 3PL"}
                 outsourced={is3pl}
                 canUpload={me.permissions.has("documents.create")}
                 stock={stock}
               />
+            ) : me.permissions.has("dispatch.update") && driverAppCarrier !== null && ["assigned", "accepted", "in_transit"].includes(s.status) ? (
+              <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+                Nhà xe 3PL <b>{driverAppCarrier}</b> để tài xế tự nhận, bắt đầu chạy và hoàn thành chuyến trên app, GHA không làm thay. Muốn đổi: Danh mục Nhà cung cấp, tick{" "}
+                <b>GHA nhận thay chuyến 3PL</b>.
+              </p>
             ) : me.permissions.has("dispatch.update") && approvalBlocked && s.driver_id ? (
               <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
                 Nút <b>Nhận đơn thay tài xế</b>, <b>Bắt đầu chạy</b>, <b>Hoàn thành</b> hiện sau khi Giám đốc duyệt chuyến
@@ -798,7 +892,11 @@ async function PageInner({ params }: { params: Promise<{ id: string }> }) {
 
         <ItemsCard
           shipmentId={s.id}
-          items={(itemRes.data ?? []) as ShipmentItem[]}
+          items={((itemRes.data ?? []) as unknown as (ShipmentItem & { product: BagProduct | BagProduct[] | null })[]).map(({ product, ...it }) => ({
+            ...it,
+            // Số bao như phiếu giao hàng: tự chia theo Số KG/bao của mã hàng, chỉ mã ngoài danh mục mới lấy số nhập tay
+            bag_count: bagCount(it.quantity === null ? null : Number(it.quantity), it.unit, Array.isArray(product) ? product[0] : product, it.bag_count),
+          }))}
           fields={moduleCustomFields("shipment_items", visibleCustomRows(itemFieldRows, me.permissions), me.permissions)}
           layout={layoutOf("shipment_items", itemFieldRows)}
           fieldRows={itemFieldRows}

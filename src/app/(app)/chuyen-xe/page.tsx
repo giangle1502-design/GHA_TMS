@@ -1,19 +1,21 @@
 import type { Metadata } from "next";
-import { attachDriverPay } from "@/lib/driver-pay";
-import { attachContainerNo } from "@/lib/shipment-container";
+import { Suspense } from "react";
+import { StockBinReminderAsync } from "@/components/inventory/stock-bin-reminder";
+import { attachPayAndContainer } from "@/lib/shipment-container";
+import { loadFeeCells } from "@/lib/shipment-fee-cells";
 import Link from "next/link";
 import { Ban, ClipboardPaste, FileSpreadsheet, ReceiptText } from "lucide-react";
 import { redirect } from "next/navigation";
 import { requirePagePermission } from "@/lib/auth/session";
-import { loadTableView } from "@/lib/entities/server";
+import { loadCustomFields, loadTableView } from "@/lib/entities/server";
 import { SHIPMENT_ADV_FIELDS } from "@/lib/shipments";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysYMD, formatVND, startOfDayVN } from "@/lib/format";
-import { SHIPMENT_STATUS } from "@/lib/status";
+import { SHIPMENT_STATUS, parseStatusSort } from "@/lib/status";
 import { TONE_BADGE } from "@/lib/tones";
 import type { ShipmentListRow } from "@/lib/shipments";
-import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields, type ShipmentFilters } from "@/lib/shipments-query";
+import { advRefLabels, applyShipmentFilters, carrierName, carrierOptions, parseShipmentFilters, shipmentCustomFields, type ShipmentFilters, shipmentIdsByContainer } from "@/lib/shipments-query";
 import { PageHeader } from "@/components/layout/page-header";
 import { CompactDensity } from "@/components/layout/compact-density";
 import { Card } from "@/components/ui/card";
@@ -22,6 +24,7 @@ import { TabLink } from "@/components/dispatch/tab-link";
 import { ShipmentFilterBar } from "./filter-bar";
 import { ShipmentGrid } from "./shipment-grid";
 import { DriverInfoButton } from "@/components/dispatch/driver-info-button";
+import { ContainerOrderButton } from "@/components/dispatch/container-order-button";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
 import { ExportShipmentsButton } from "./export-button";
@@ -30,6 +33,11 @@ import { ReportLinks } from "@/components/reports/report-links";
 export const metadata: Metadata = { title: "Quản lý chuyến xe" };
 
 const PAGE_SIZE = 100;
+/** Điều kiện lọc nhanh "Chưa đủ chứng từ" (cùng dạng với tìm kiếm nâng cao) */
+const DOC_MISSING = "document_status.neq.verified";
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+/** Tình trạng theo thứ tự quy trình (không có Đã hủy: chuyến hủy không hiện ở Quản lý chuyến) */
+const STATUS_ORDER = SHIPMENT_STATUS.map((s) => s.value).filter((v) => v !== "cancelled");
 
 type Bucket = {
   count: number;
@@ -47,9 +55,9 @@ type Summary = { total: number; by_status: Record<string, Bucket> };
 const MONEY_KEYS = ["transport", "pass_through", "declaration", "loading", "other"] as const;
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const me = await requirePagePermission("shipments.view");
-  const sp = await searchParams;
   const supabase = await createClient();
+  // Quyền người dùng và trường bổ sung đọc cùng lúc (trường bổ sung được ghi nhớ, shipmentCustomFields dùng lại)
+  const [me, sp] = await Promise.all([requirePagePermission("shipments.view"), searchParams, loadCustomFields(supabase, "shipments")]);
   const custom = await shipmentCustomFields(supabase, me.permissions);
   const f = parseShipmentFilters(sp, custom.adv);
   const page = Math.max(1, Math.min(1000, Number(sp.trang) || 1));
@@ -59,17 +67,30 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Lọc, gom chuyến theo nhà xe 3PL: chỉ người có quyền xem 3PL (tài khoản khách không thấy)
   const canView3pl = me.permissions.has("carriers.view");
   if (!canView3pl) f.pl = "";
-  let listQ = applyShipmentFilters(supabase.from("shipment_list").select("*", { count: "exact" }), f).neq("status", "cancelled");
-  // Lọc "Chỉ chuyến 3PL": xếp theo nhà xe trước để gom chuyến từng nhà xe
-  if (f.pl === "3pl") listQ = listQ.order("carrier_name");
+  // Ô Tìm kiếm tìm cả Số cont (cột không có trong view shipment_list)
+  if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
+  // Sắp xếp theo tình trạng chuyến (?sx=tt | tt-giam); đang lọc một tình trạng thì không cần
+  const sxRaw = parseStatusSort(one(sp.sx));
+  const sx = f.tt && f.tt !== "tat-ca" && f.tt !== "tre" && f.tt !== "cho-duyet" ? "" : sxRaw;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const baseQ = (sel: string, opts?: { count: "exact"; head?: boolean }): any => {
+    const q = applyShipmentFilters(supabase.from("shipment_list").select(sel, opts), f).neq("status", "cancelled");
+    // Lọc "Chỉ chuyến 3PL": xếp theo nhà xe trước để gom chuyến từng nhà xe
+    return f.pl === "3pl" ? q.order("carrier_name") : q;
+  };
+  const from = (page - 1) * PAGE_SIZE;
+  const listPromise = sx
+    ? listByStatus(baseQ, sx === "tt-giam", from, PAGE_SIZE)
+    : baseQ("*", { count: "exact" })
+        .order("pickup_at", { ascending: false })
+        .order("shipment_code", { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
 
-  const [listRes, sumRes, view, advLabels, carriers, plName] = await Promise.all([
-    listQ
-      .order("pickup_at", { ascending: false })
-      .order("shipment_code", { ascending: false })
-      .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1),
+  const advNoDoc = f.adv.filter((a) => a !== DOC_MISSING);
+  const [listRes, sumRes, view, advLabels, carriers, plName, docRes] = await Promise.all([
+    listPromise,
     // Đếm theo trạng thái và cộng tiền trên toàn bộ kết quả lọc (không theo trang)
-    f.adv.length || f.pl
+    f.adv.length || f.pl || f.qIds?.length
       ? summarize(supabase, f)
       : supabase.rpc("shipment_list_summary", {
           p_from: startOfDayVN(f.tu),
@@ -81,6 +102,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     advRefLabels(supabase, f.adv, [...SHIPMENT_ADV_FIELDS, ...custom.adv]),
     canView3pl ? carrierOptions(supabase, f) : Promise.resolve(null),
     canView3pl && f.pl ? carrierName(supabase, f.pl) : Promise.resolve(""),
+    // Số chuyến chưa tick Đủ chứng từ trong kết quả lọc
+    applyShipmentFilters(supabase.from("shipment_list").select("id", { count: "exact", head: true }), { ...f, adv: [...advNoDoc, DOC_MISSING] }).neq("status", "cancelled"),
   ]);
   if (listRes.error) throw listRes.error;
   if (sumRes.error) throw sumRes.error;
@@ -92,19 +115,23 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const { data: more } = await supabase.from("shipment_list").select("*").in("load_group_id", groupIds.slice(0, 200)).neq("status", "cancelled");
     for (const m of (more ?? []) as ShipmentListRow[]) if (!have.has(m.id)) pageRows.push(m);
   }
-  const listRows = await attachContainerNo(supabase, await attachDriverPay(supabase, pageRows));
   // Điền nhanh CCCD / GPLX còn thiếu trong hộp Thông tin tài xế
   const canFillDriver = me.permissions.has("dispatch.update") || (me.permissions.has("drivers.view_sensitive") && me.permissions.has("drivers.update"));
   // Lời/lỗ từng chuyến của trang đang xem (chỉ người có quyền xem chi phí hoặc báo cáo)
   const canSeeProfit = me.permissions.has("expenses.view") || me.permissions.has("reports.view");
-  const profitRes =
-    canSeeProfit && listRows.length
-      ? await supabase.from("shipment_profit").select("shipment_id, trip_cost, vehicle_cost, profit").in("shipment_id", listRows.map((r) => r.id))
-      : { data: [] };
+  // Lương chuyến, Số cont, lời/lỗ, phí hạ / nâng / cược: các truy vấn chạy song song (trước đây nối tiếp)
+  const [listRows, profitRes, fees] = await Promise.all([
+    attachPayAndContainer(supabase, pageRows),
+    canSeeProfit && pageRows.length
+      ? supabase.from("shipment_profit").select("shipment_id, trip_cost, vehicle_cost, profit").in("shipment_id", pageRows.map((r) => r.id))
+      : Promise.resolve({ data: [] }),
+    loadFeeCells(supabase, pageRows.map((r) => r.id)),
+  ]);
   const profits = new Map(((profitRes.data ?? []) as { shipment_id: string; trip_cost: number; vehicle_cost: number; profit: number }[]).map((p) => [p.shipment_id, p]));
   const rows = listRows.map((r) => {
     const p = profits.get(r.id);
-    return p ? { ...r, trip_cost: p.trip_cost, vehicle_cost: p.vehicle_cost, profit: p.profit } : r;
+    const row = { ...r, fee_cells: fees.cells.get(r.id) };
+    return p ? { ...row, trip_cost: p.trip_cost, vehicle_cost: p.vehicle_cost, profit: p.profit } : row;
   });
   // Nút chép thông tin tài xế cho các chuyến đang xem (bỏ chuyến hủy, chưa có tài xế)
   const shareIds = rows.filter((r) => r.driver_id && r.status !== "cancelled").map((r) => r.id).slice(0, 500);
@@ -134,6 +161,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const q = new URLSearchParams();
     for (const k of ["tu", "den", "tt", "kh", "pl", "q"] as const) if (merged[k]) q.set(k, merged[k]);
     for (const a of merged.adv) q.append("a", a);
+    if (sxRaw) q.set("sx", sxRaw);
     if (p.trang && p.trang > 1) q.set("trang", String(p.trang));
     return `/chuyen-xe?${q.toString()}`;
   };
@@ -155,6 +183,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         actions={
           <>
             <DriverInfoButton variant="outline" shipmentIds={shareIds} label={`Thông tin tài xế (${shareIds.length} chuyến)`} canFill={canFillDriver} />
+            {canEdit ? <ContainerOrderButton /> : null}
             <DeliveryNoteButton ids={noteIds} />
             {yardIds.length ? <DeliveryNoteButton confirm ids={yardIds} /> : null}
             <Button variant="outline" asChild>
@@ -180,8 +209,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           </>
         }
       />
+      {/* Nhắc GHA1/GHA2 tải riêng, bảng chuyến hiện trước */}
+      <Suspense fallback={null}>
+        <StockBinReminderAsync canStock={me.permissions.has("inventory.create")} />
+      </Suspense>
       {me.permissions.has("reports.view") ? <ReportLinks /> : null}
-      <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} />
+      <ShipmentFilterBar filters={f} carriers={carriers} carrierName={plName} keep={{ sx: sxRaw }} />
       <div className={`mb-3 grid grid-cols-2 gap-2 ${money.other ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-5"}`}>
         <Sum label="Phí vận chuyển" hint="Đơn giá × (1 + % dầu) + phụ thu vé + hạ xa, BOT + neo xe" value={money.transport} />
         <Sum label="Phí chi hộ" hint="Hạ + nâng + cược cont" value={money.pass_through} />
@@ -196,15 +229,24 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           {SHIPMENT_STATUS.filter((s) => s.value !== "cancelled" && counts[s.value] > 0).map((s) => (
             <TabLink key={s.value} href={href({ tt: s.value, trang: 1 })} active={f.tt === s.value} label={s.label} count={counts[s.value]} tone={TONE_BADGE[s.tone]} />
           ))}
+          <span className="ml-auto" title="Chuyến chưa tick Đủ chứng từ. Bấm để chỉ xem các chuyến này, bấm lần nữa để bỏ lọc.">
+            <TabLink
+              href={href({ adv: f.adv.includes(DOC_MISSING) ? advNoDoc : [...advNoDoc, DOC_MISSING], trang: 1 })}
+              active={f.adv.includes(DOC_MISSING)}
+              label="Chưa đủ chứng từ"
+              count={docRes.count ?? 0}
+              tone="warning"
+            />
+          </span>
           <Link
             href={cancelHref}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
             title="Chuyến đã hủy không hiện ở đây. Tìm và khôi phục ở danh sách Chuyến hủy."
           >
             <Ban className="size-4 text-destructive" /> Chuyến hủy ({cancelledCount})
           </Link>
         </div>
-        <ShipmentGrid rows={rows} canEdit={canEdit} view={view} adv={f.adv} advLabels={advLabels} customDefs={custom.defs} customAdv={custom.adv} canAddField={me.permissions.has("fields.configure")} canSeeProfit={canSeeProfit} canFillDriver={canFillDriver} canSetOrder={me.permissions.has("dispatch.update") || me.permissions.has("dispatch.create")} canAssign={me.permissions.has("dispatch.update")} show3pl={canView3pl} />
+        <ShipmentGrid rows={rows} canEdit={canEdit} view={view} adv={f.adv} advLabels={advLabels} customDefs={custom.defs} customAdv={custom.adv} canAddField={me.permissions.has("fields.configure")} canSeeProfit={canSeeProfit} canFillDriver={canFillDriver} canSetOrder={me.permissions.has("dispatch.update") || me.permissions.has("dispatch.create")} canAssign={me.permissions.has("dispatch.update")} show3pl={canView3pl} feeTypes={fees.types} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
           <span>
             {total === 0 ? "Không có chuyến phù hợp" : `Dòng ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} / ${total} chuyến`}
@@ -243,6 +285,38 @@ function Sum({ label, hint, value, strong }: { label: string; hint?: string; val
       {hint ? <div className="truncate text-[11px] text-muted-foreground">{hint}</div> : null}
     </div>
   );
+}
+
+/**
+ * Một trang chuyến xếp theo tình trạng (Nháp → … → Đã đóng, hoặc ngược lại), trong cùng tình trạng vẫn xếp ngày nhận mới nhất trước.
+ * Cột status là chữ nên không xếp được theo quy trình trong CSDL: đếm từng tình trạng (song song) rồi đọc đúng đoạn của trang.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function listByStatus(baseQ: (sel: string, opts?: { count: "exact"; head?: boolean }) => any, desc: boolean, from: number, size: number) {
+  const order = desc ? [...STATUS_ORDER].reverse() : STATUS_ORDER;
+  const counts = await Promise.all(order.map((st) => baseQ("id", { count: "exact", head: true }).eq("status", st)));
+  const err = counts.find((c: { error: unknown }) => c.error);
+  if (err) return { data: null, count: null, error: err.error };
+  const parts: Promise<{ data: ShipmentListRow[] | null; error: unknown }>[] = [];
+  let start = 0;
+  order.forEach((st, i) => {
+    const n = (counts[i] as { count: number | null }).count ?? 0;
+    const a = Math.max(from, start);
+    const b = Math.min(from + size, start + n);
+    if (a < b)
+      parts.push(
+        baseQ("*")
+          .eq("status", st)
+          .order("pickup_at", { ascending: false })
+          .order("shipment_code", { ascending: false })
+          .range(a - start, b - start - 1),
+      );
+    start += n;
+  });
+  const res = await Promise.all(parts);
+  const bad = res.find((r) => r.error);
+  if (bad) return { data: null, count: null, error: bad.error };
+  return { data: res.flatMap((r) => r.data ?? []), count: start, error: null };
 }
 
 type SumRow = { id: string; status: string; freight_amount: number; surcharge_amount: number; fuel_support_amount: number; total_revenue: number };

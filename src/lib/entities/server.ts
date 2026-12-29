@@ -1,9 +1,12 @@
 import "server-only";
+import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ENTITIES } from "./definitions";
 import { applyConditions, parseConditions } from "@/lib/advanced-filter";
 import { addDaysYMD, startOfDayVN } from "@/lib/format";
 import { advancedFields, effectiveFields, flattenRow, layoutRow, rowLabel } from "./record";
+import { sanitizeSearch } from "./ref-list";
+import { missingColumn } from "@/lib/supabase/missing-column";
 import type { CustomFieldRow, EntityDef, FieldDef, SystemFieldSettings, TableViewConfig } from "./types";
 
 export const PAGE_SIZES = [20, 50, 100] as const;
@@ -33,7 +36,13 @@ const CUSTOM_FIELD_COLUMNS =
  * Trường bổ sung của một màn hình. Khi không lấy trường đã ngừng dùng, kèm thêm một dòng giả field_kind = "layout"
  * mang thứ tự trường trên biểu mẫu để mọi nơi dùng effectiveFields tự sắp đúng thứ tự.
  */
-export async function loadCustomFields(supabase: SupabaseClient, module: string | undefined, includeInactive = false): Promise<CustomFieldRow[]> {
+/**
+ * Trường bổ sung của một màn hình. Ghi nhớ trong một request (React cache): trang Điều phối / Quản lý chuyến
+ * gọi nhiều lần cho cùng module (cột, tìm kiếm nâng cao, cột bổ sung) nên chỉ đọc CSDL một lần.
+ */
+export const loadCustomFields = cache(loadCustomFieldsUncached);
+
+async function loadCustomFieldsUncached(supabase: SupabaseClient, module: string | undefined, includeInactive = false): Promise<CustomFieldRow[]> {
   if (!module) return [];
   let q = supabase.from("field_definitions").select(CUSTOM_FIELD_COLUMNS).eq("module", module).order("sort_order");
   if (!includeInactive) q = q.eq("status", "active");
@@ -72,10 +81,7 @@ export async function loadTableView(supabase: SupabaseClient, tableKey: string, 
   return rows.find((r) => r.scope === "user" && r.user_id === userId)?.config ?? rows.find((r) => r.scope === "system")?.config ?? null;
 }
 
-/** Loại bỏ ký tự có nghĩa đặc biệt trong bộ lọc PostgREST */
-export function sanitizeSearch(q: string): string {
-  return q.replace(/[%,()*\\:"']/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
-}
+export { sanitizeSearch };
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -91,7 +97,7 @@ function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params:
   if (entity.parentKey && params.parentId) q = q.eq(entity.parentKey, params.parentId);
   const term = params.q ? sanitizeSearch(params.q) : "";
   if (term) {
-    const cols = [...entity.search, ...fields.filter((f) => f.custom && f.type === "text").map((f) => columnRef(f))];
+    const cols = [...entity.search, ...(entity.optionalSearch ?? []), ...fields.filter((f) => f.custom && f.type === "text").map((f) => columnRef(f))];
     if (cols.length) q = q.or(cols.map((c) => `${c}.ilike.*${term}*`).join(","));
   }
   for (const [key, value] of Object.entries(params.filters ?? {})) {
@@ -149,6 +155,8 @@ export async function listRows(
   const from = opts.limit ? 0 : (page - 1) * size;
   query = query.range(from, from + size - 1);
   const { data, error, count } = await query;
+  // CSDL chưa chạy SQL thêm cột tìm kiếm mới: tìm theo các cột cũ
+  if (entity.optionalSearch?.some((c) => missingColumn(error, c))) return listRows(supabase, { ...entity, optionalSearch: undefined }, customRows, params, opts);
   if (error) throw error;
   const rows = ((data ?? []) as Record<string, unknown>[]).map((r) => flattenRow(fields, r));
   const refLabels = await resolveRefLabels(supabase, fields, rows);

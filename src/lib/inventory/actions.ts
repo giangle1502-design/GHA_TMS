@@ -157,6 +157,8 @@ export type StockTargetOptions = {
   needsBin?: boolean;
   /** Chuyến đi qua kho GHA theo địa điểm (không chọn trên đơn) */
   viaLocation?: boolean;
+  /** Không chọn trên đơn: chiều kho tự suy theo điểm nhận / giao là bãi GHA (giao tới bãi = nhập, lấy ở bãi = xuất) */
+  derivedKind?: "receipt" | "issue" | "transfer" | null;
 };
 
 const encode = (kind: string | null, bin: string | null) => (kind === "receipt" || kind === "issue" ? `${kind}:${bin ?? ""}` : kind === "none" ? "none" : "");
@@ -186,9 +188,11 @@ export async function stockTargetOptions(input: { orderId?: string | null; shipm
       const o = (data as unknown as { transport_orders: { stock_kind: string | null; stock_bin_id: string | null } | null }).transport_orders;
       const own = data.stock_kind as string | null;
       const value = own ? encode(own, (data.stock_bin_id as string | null) ?? (own === o?.stock_kind ? (o?.stock_bin_id ?? null) : null)) : encode(o?.stock_kind ?? null, (data.stock_bin_id as string | null) ?? o?.stock_bin_id ?? null);
-      const sug = await supabase.from("stock_shipment_suggestions").select("needs_bin").eq("shipment_id", input.shipmentId).maybeSingle();
+      const sug = await supabase.from("stock_shipment_suggestions").select("needs_bin, kind").eq("shipment_id", input.shipmentId).maybeSingle();
       const viaLocation = !value && Boolean(sug.data);
-      return { bins, value, inherited: !own, needsBin: Boolean(sug.data?.needs_bin), viaLocation };
+      const k = sug.data?.kind as string | null | undefined;
+      const derivedKind = viaLocation && (k === "receipt" || k === "issue" || k === "transfer") ? k : null;
+      return { bins, value, inherited: !own, needsBin: Boolean(sug.data?.needs_bin), viaLocation, derivedKind };
     }
     if (input.orderId && uuid.safeParse(input.orderId).success) {
       const [{ data, error }, shipRes] = await Promise.all([
@@ -224,5 +228,24 @@ export async function setStockTarget(input: { orderId?: string | null; shipmentI
     if (error) throw error;
     revalidatePath("/kho");
     return null;
+  });
+}
+
+/** Chuyển phiếu kho sang pháp nhân khác (hàng thuộc công ty khách ký hợp đồng, khác khách trên đơn). Trả về số dòng đã đổi. */
+export async function changeStockOwner(input: { entryIds: string[]; ownerId: string; quantity?: number | null }): Promise<ActionResult<number>> {
+  return runAction(async () => {
+    await requirePermission("inventory.update");
+    const ids = [...new Set(input.entryIds)].filter((x) => uuid.safeParse(x).success);
+    if (!ids.length) throw new ActionError("Chưa chọn phiếu nào");
+    if (ids.length > 2000) throw new ActionError("Mỗi lần chuyển tối đa 2,000 dòng phiếu");
+    if (!uuid.safeParse(input.ownerId).success) throw new ActionError("Chọn pháp nhân nhận hàng");
+    const q = input.quantity == null ? null : Number(input.quantity);
+    if (q != null && (!Number.isFinite(q) || q <= 0)) throw new ActionError("Số lượng chuyển phải lớn hơn 0");
+    if (q != null && ids.length !== 1) throw new ActionError("Chuyển theo số lượng: chọn đúng một dòng phiếu");
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("stock_change_owner", { p_entry_ids: ids, p_owner: input.ownerId, p_quantity: q });
+    if (error) throw error;
+    revalidatePath("/kho");
+    return Number(data ?? 0);
   });
 }

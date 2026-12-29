@@ -2,8 +2,10 @@ import Link from "next/link";
 import { BarChart3 } from "lucide-react";
 
 const LINKS: { href?: string; tab?: string; label: string }[] = [
+  { href: "/bao-cao/nhap-thu-chi", label: "Nhập doanh thu và chi phí" },
   { href: "/bao-cao/nhom-phi", label: "Chi phí theo nhóm" },
   { href: "/so-chuyen", label: "Số chuyến xe, tài xế" },
+  { tab: "hang_hoa", label: "Chi tiết hàng hóa" },
   { tab: "report_freight", label: "Cước vận chuyển" },
   { tab: "report_pass_through", label: "Phí chi hộ" },
   { tab: "report_loading", label: "Bốc xếp" },

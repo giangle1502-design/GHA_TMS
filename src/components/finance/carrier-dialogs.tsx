@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Copy, HandCoins, Loader2, Plus, Trash2, Truck } from "lucide-react";
@@ -105,6 +105,15 @@ export function CarrierCostsDialog(props: {
   loadingUnitPrice?: number;
   /** Trọng lượng chuyến (tấn) */
   tripTons?: number;
+  /** Mở khung ngay khi hiện (không có nút), đóng xong gọi onClose: dùng trên dòng bảng Xe thuê ngoài 3PL */
+  autoOpen?: boolean;
+  onClose?: () => void;
+  /** Mở để nhập bốc xếp (trang Bốc xếp 3PL): chuyến chưa có khoản bốc xếp thì thêm sẵn một dòng bốc xếp (SL tấn × đơn giá mặc định) */
+  startLoading?: boolean;
+  /** Chạy trước khi ghi chi phí 3PL (khung Nhập cước: lưu cước/phí thu khách đang gõ dở trước); trả false thì dừng */
+  beforeSave?: () => Promise<boolean>;
+  /** Lưu xong (khung Nhập cước tải lại chuyến để số liệu, phiên bản chuyến không cũ) */
+  onSaved?: () => void;
 }) {
   const loadingTypes = props.loadingFeeTypes ?? [];
   const defaultLoadingType = loadingTypes.find((t) => /3-?pl/i.test(t.name)) ?? loadingTypes[0];
@@ -154,7 +163,7 @@ export function CarrierCostsDialog(props: {
     loadSupplierFuel(props.supplierId ?? "", props.costs.length ? "none" : "empty");
     setInvoice(props.invoiceNo ?? "");
     setDue(props.dueDate ?? "");
-    setLines(
+    const existing =
       props.costs.length
         ? props.costs.map((c) =>
             newLine({
@@ -172,9 +181,25 @@ export function CarrierCostsDialog(props: {
               note: c.note ?? "",
             }),
           )
-        : [newLine({ kind: "freight", description: "Cước 3PL" })],
-    );
+        : [];
+    if (props.startLoading && loadingTypes.length) {
+      // Chưa có khoản bốc xếp: thêm sẵn một dòng để chọn đơn vị bốc xếp; có rồi thì giữ nguyên (thêm đơn vị khác bằng nút Thêm bốc xếp 3PL)
+      setLines(existing.some((l) => l.kind === "loading") ? existing : [...existing, newLoadingLine()]);
+    } else setLines(existing.length ? existing : [newLine({ kind: "freight", description: "Cước 3PL" })]);
     setOpen(true);
+  };
+
+  const opened = useRef(false);
+  useEffect(() => {
+    if (props.autoOpen && !opened.current) {
+      opened.current = true;
+      openDialog();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const setOpenAndNotify = (o: boolean) => {
+    setOpen(o);
+    if (!o) props.onClose?.();
   };
 
   const copyPassThrough = () => {
@@ -205,6 +230,9 @@ export function CarrierCostsDialog(props: {
       if (bad) return void toast.error(`Số không hợp lệ ở khoản "${bad.description || (bad.kind === "loading" ? "Bốc xếp 3PL" : CARRIER_KIND_LABEL[bad.kind])}"`);
       const noType = lines.find((l) => l.kind === "loading" && lineAmount(l) > 0 && !l.fee_type_id);
       if (noType) return void toast.error("Chọn loại phí bốc xếp cho khoản bốc xếp (danh mục Loại phí, nhóm Bốc xếp).");
+      const noVendor = lines.find((l) => l.kind === "loading" && lineAmount(l) > 0 && !l.supplier_id && !supplier);
+      if (noVendor) return void toast.error("Chọn đơn vị bốc xếp cho khoản bốc xếp (chuyến không có nhà xe 3PL để tính thay).");
+      if (props.beforeSave && !(await props.beforeSave())) return;
       const r = await saveCarrierCosts({
         shipmentId: props.shipmentId,
         supplierId: supplier || null,
@@ -227,16 +255,19 @@ export function CarrierCostsDialog(props: {
       });
       if (!r.ok) return void toast.error(r.error);
       toast.success(r.data?.payable_code ? `${r.message} Công nợ phải trả ${r.data.payable_code}.` : r.message);
-      setOpen(false);
+      setOpenAndNotify(false);
+      props.onSaved?.();
       router.refresh();
     });
 
   return (
     <>
-      <Button size="sm" variant={props.costs.length ? "outline" : "default"} onClick={openDialog}>
-        <Truck /> {props.costs.length ? "Sửa chi phí 3PL" : "Nhập chi phí 3PL"}
-      </Button>
-      <Dialog open={open} onOpenChange={(o) => !pending && setOpen(o)}>
+      {props.autoOpen ? null : (
+        <Button size="sm" variant={props.costs.length ? "outline" : "default"} onClick={openDialog}>
+          <Truck /> {props.costs.length ? "Sửa chi phí 3PL" : "Nhập chi phí 3PL"}
+        </Button>
+      )}
+      <Dialog open={open} onOpenChange={(o) => !pending && setOpenAndNotify(o)}>
         <DialogContent className="max-h-[94vh] w-[97vw] max-w-7xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Chi phí trả 3PL chuyến {props.code}</DialogTitle>
@@ -485,7 +516,7 @@ export function CarrierCostsDialog(props: {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" disabled={pending} onClick={() => setOpen(false)}>
+            <Button variant="outline" disabled={pending} onClick={() => setOpenAndNotify(false)}>
               Đóng
             </Button>
             <Button disabled={pending} onClick={save}>

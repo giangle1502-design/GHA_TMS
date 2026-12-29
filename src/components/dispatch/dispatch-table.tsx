@@ -1,6 +1,7 @@
 "use client";
 import { useMemo, useRef, useState, useTransition, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import Link from "next/link";
+import { ReturnLink, ReturnToProvider } from "@/components/layout/return-link";
+import { CustomFieldCell, ShipmentDateCell, ShipmentInputCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import {
   flexRender,
   getCoreRowModel,
@@ -26,7 +27,7 @@ import { exportTableView } from "@/lib/table-export-actions";
 import type { TableViewConfig } from "@/lib/entities/types";
 import type { DispatchExtraColumn, DispatchExtraValues } from "@/lib/dispatch-columns";
 import { formatDate, formatNumber } from "@/lib/format";
-import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, LOCKED_STATUSES, shipmentStatus, tripApprovalStatus } from "@/lib/status";
+import { ASSIGNABLE_STATUSES, CANCELLABLE_STATUSES, LOCKED_STATUSES, shipmentStatus, shipmentStatusRank, tripApprovalStatus } from "@/lib/status";
 import { ASSIGNED_ROW_CELL, isAssignedRow, isLate, type ShipmentListRow } from "@/lib/shipments";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
@@ -35,18 +36,23 @@ import { StatusBadge } from "./status-badge";
 import { ActForDriverQuick } from "./act-for-driver-quick";
 import { AssignDialog } from "./assign-dialog";
 import { CrewChangeDialog } from "./crew-change-dialog";
-import { CORRECT_CREW_STATUSES, UNACCEPT_STATUSES } from "@/lib/crew-change";
+import { CORRECT_CREW_STATUSES, UNACCEPT_STATUSES, canReleaseShipment } from "@/lib/crew-change";
+import { ReleaseShipmentDialog } from "./release-dialog";
 import { VehicleOrderCell } from "./vehicle-order-cell";
 import { DeliveryDaysCell } from "./delivery-days-cell";
 import { DriverPayCell } from "./driver-pay-cell";
 import { FreightPriceCell, QuickFreightButton } from "./quick-freight-dialog";
 import { ContainerNoCell } from "./container-no-cell";
+import { ContainerOrderCell } from "./container-order-cell";
+import { withContainerOrderColumn } from "@/lib/container-order";
+import { Carrier3plCell, Driver3plCell } from "./carrier-cells";
+import { FeeFlagCell } from "./fee-flag-cell";
 import { VehiclePlateCell } from "./vehicle-plate-cell";
-import { CancelDialog, DeleteCancelledButton, RestoreShipmentButton } from "./cancel-dialog";
+import { CancelDialog, DeleteCancelledButton, PurgeShipmentButton, RestoreShipmentButton } from "./cancel-dialog";
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
 import { DriverInfoButton } from "./driver-info-button";
 import { GroupCodes, LoadGroupButton, PerTrip } from "./load-group-button";
-import { groupHead, loadGroupCandidates, mergeLoadGroups, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type SortVal = string | number | null | undefined;
 type Col = {
@@ -82,7 +88,7 @@ function RouteLeg({ name, title }: { name: string; title: string }) {
 }
 
 /**
- * Ô Tuyến đường: Điểm nhận → Điểm giao → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
+ * Ô Tuyến đường: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
  * kèm Hạ hàng (trường "Điểm hạ hàng" nếu có) và Hạ rỗng trái tuyến
  */
 function routeCell(r: ShipmentListRow, dropOff?: string) {
@@ -91,7 +97,7 @@ function routeCell(r: ShipmentListRow, dropOff?: string) {
         <div className="truncate" title={r.pickup_name ? `Điểm nhận: ${r.pickup_name}` : undefined}>
           {r.pickup_name}
         </div>
-        {r.delivery_name ? <RouteLeg name={r.delivery_name} title="Điểm giao" /> : null}
+        {r.delivery_name ? <RouteLeg name={rowDeliveryLabel(r)} title="Điểm giao" /> : null}
         {r.empty_return_name ? <RouteLeg name={r.empty_return_name} title="Điểm hạ rỗng" /> : null}
         {dropOff ? (
           <div className="truncate text-xs text-muted-foreground" title={`Điểm hạ hàng: ${dropOff}`}>
@@ -107,9 +113,9 @@ function routeCell(r: ShipmentListRow, dropOff?: string) {
   );
 }
 
-/** Tuyến đường dạng một dòng: Điểm nhận → Điểm giao → Điểm hạ rỗng (bỏ điểm trống) */
-export function routeLine(r: Pick<ShipmentListRow, "pickup_name" | "delivery_name" | "empty_return_name">) {
-  return [r.pickup_name, r.delivery_name, r.empty_return_name].filter(Boolean).join(" → ");
+/** Tuyến đường dạng một dòng: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (bỏ điểm trống) */
+function routeLine(r: ShipmentListRow) {
+  return [r.pickup_name, rowDeliveryLabel(r), r.empty_return_name].filter(Boolean).join(" → ");
 }
 
 /** Ô Tuyến đường dạng chữ cho Excel */
@@ -149,18 +155,18 @@ const BASE_COLS: Col[] = [
         {(r as GroupedShipmentRow).group_rows ? (
           <GroupCodes r={r} field="shipment" />
         ) : (
-          <Link href={`/chuyen-xe/${r.id}`} className="font-medium whitespace-nowrap text-primary hover:underline">
+          <ReturnLink href={`/chuyen-xe/${r.id}`} className="font-medium whitespace-nowrap text-primary hover:underline">
             {r.shipment_code}
-          </Link>
+          </ReturnLink>
         )}
         {r.trip_order || r.plan_code ? (
           <div className="truncate text-xs text-muted-foreground">
             {r.trip_order ? <b className="text-primary">Thứ tự {r.trip_order}</b> : null}
             {r.trip_order && r.plan_code ? " · " : null}
             {r.plan_code ? (
-              <Link href={`/ke-hoach?q=${encodeURIComponent(r.plan_code)}`} className="hover:text-primary hover:underline">
+              <ReturnLink href={`/ke-hoach?q=${encodeURIComponent(r.plan_code)}`} className="hover:text-primary hover:underline">
                 KH {r.plan_code}
-              </Link>
+              </ReturnLink>
             ) : null}
           </div>
         ) : null}
@@ -190,9 +196,9 @@ const BASE_COLS: Col[] = [
       (r as GroupedShipmentRow).group_rows ? (
         <GroupCodes r={r} field="order" />
       ) : (
-        <Link href={`/dieu-phoi/don-hang/${r.order_id}`} className="whitespace-nowrap hover:text-primary hover:underline">
+        <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}`} className="whitespace-nowrap hover:text-primary hover:underline">
           {r.order_code}
-        </Link>
+        </ReturnLink>
       ),
   },
   {
@@ -210,6 +216,14 @@ const BASE_COLS: Col[] = [
     width: 120,
     hint: "Số container của chuyến. Bấm vào ô để nhập hoặc sửa, Enter để lưu, để trống rồi Enter để xóa.",
     sort: (r) => r.container_no,
+    render: () => null,
+  },
+  {
+    key: "container_order_no",
+    label: "Lệnh lấy cont",
+    width: 170,
+    hint: "Bấm vào ô rồi dán mã lệnh kèm số cont (VD 7D9A21 CXDU2283488): lưu lệnh ngay, số cont của chuyến đang khác thì sửa lại theo lệnh. Tìm lại chuyến bằng mã lệnh ở ô Tìm kiếm hoặc nút Lệnh lấy cont.",
+    sort: (r) => r.container_order_no,
     render: () => null,
   },
   {
@@ -283,11 +297,11 @@ const BASE_COLS: Col[] = [
   {
     key: "unit_price",
     label: "Đơn giá cước",
-    width: 140,
+    width: 170,
     align: "right",
-    hint: "Đơn giá cước vận chuyển chưa hỗ trợ dầu · % hỗ trợ dầu. Bấm nút bảng giá cạnh số để xem bảng giá xe cont, xe tải, theo tuyến và lấy giá cho chuyến.",
+    hint: "Đơn giá cước vận chuyển chưa hỗ trợ dầu · % hỗ trợ dầu. Bấm vào số để gõ trực tiếp (Enter để lưu), hoặc bấm nút bảng giá cạnh số để xem bảng giá xe cont, xe tải, theo tuyến và lấy giá cho chuyến.",
     sort: (r) => Number(r.unit_price) || null,
-    text: (r) => (Number(r.unit_price) ? Number(r.unit_price) : "Chưa có giá"),
+    text: (r) => (Number(r.unit_price) ? Number(r.unit_price) : r.no_charge ? "Không tính cước" : "Chưa có giá"),
     render: () => null,
   },
   {
@@ -300,13 +314,32 @@ const BASE_COLS: Col[] = [
     text: (r) => r.delivery_days ?? (r.work_days && r.work_days > 1 ? r.work_days : null),
     render: () => null,
   },
+  {
+    key: "requires_pass_through",
+    label: "Có chi hộ",
+    width: 72,
+    hint: "Tick nếu chuyến có phí chi hộ (nâng hạ, cược cont, tờ khai…). Tick là lưu ngay, không phải mở đơn. Chuyến có tick mà chưa nhập phí hiện ở trang Phí bốc xếp, chi hộ chưa nhập.",
+    sort: (r) => (r.requires_pass_through ? 1 : 0),
+    text: (r) => (r.requires_pass_through ? "Có" : ""),
+    render: () => null,
+  },
+  {
+    key: "requires_loading",
+    label: "Có bốc xếp",
+    width: 80,
+    hint: "Tick nếu chuyến có chi phí bốc xếp. Tick là lưu ngay, không phải mở đơn. Chuyến có tick mà chưa nhập phí bốc xếp hiện ở trang Bốc xếp 3PL và Phí chưa nhập.",
+    sort: (r) => (r.requires_loading ? 1 : 0),
+    text: (r) => (r.requires_loading ? "Có" : ""),
+    render: () => null,
+  },
   { key: "plan_code", label: "Kế hoạch", width: 100, defaultHidden: true, sort: (r) => r.plan_code, render: (r) => r.plan_code },
   { key: "quantity", label: "SL", width: 64, align: "right", defaultHidden: true, sort: (r) => Number(r.quantity), render: (r) => formatNumber(r.quantity) },
   {
     key: "status",
     label: "Trạng thái",
     width: 170,
-    sort: (r) => r.status,
+    // Sắp theo thứ tự quy trình (Nháp → Chờ tài xế nhận → … → Đã đóng), không theo chữ cái
+    sort: (r) => shipmentStatusRank(r.status),
     text: (r, now) =>
       [
         shipmentStatus(r.status).label,
@@ -335,6 +368,15 @@ const BASE_COLS: Col[] = [
 ];
 
 const DEFAULT_PINNED: string[] = [];
+/** Cột chọn trong danh mục ngay trên dòng (như Quản lý chuyến) */
+const REF_COLS: Record<string, "pickup_location_id" | "delivery_location_id" | "empty_return_location_id" | "offroute_return_location_id" | "vehicle_type_id" | "driver_id"> = {
+  pickup_name: "pickup_location_id",
+  delivery_name: "delivery_location_id",
+  empty_return_name: "empty_return_location_id",
+  offroute_return_name: "offroute_return_location_id",
+  vehicle_type_name: "vehicle_type_id",
+  driver_name: "driver_id",
+};
 const collator = new Intl.Collator("vi", { numeric: true, sensitivity: "base" });
 
 const emptyToUndef = (v: SortVal) => (v === null || v === undefined || v === "" ? undefined : v);
@@ -346,6 +388,8 @@ function compareVals(a: SortVal, b: SortVal) {
 }
 
 /** Bảng chuyến cho màn hình điều phối và chi tiết đơn hàng: kéo đổi cột, sắp xếp, ẩn/hiện, kéo giãn, lưu cấu hình theo người dùng */
+const NO_IDS: string[] = [];
+
 export function DispatchTable({
   rows,
   canAssign,
@@ -362,6 +406,8 @@ export function DispatchTable({
   canFillDriver,
   exportName,
   show3pl = false,
+  driverAppCarrierIds = NO_IDS,
+  canUpload = true,
 }: {
   rows: ShipmentListRow[];
   canAssign: boolean;
@@ -387,12 +433,18 @@ export function DispatchTable({
   exportName?: { filename: string; title: string };
   /** Hiện cột Nhà xe 3PL (người có quyền xem 3PL) */
   show3pl?: boolean;
+  /** Nhà xe 3PL để tài xế tự thao tác trên app: không hiện nút Nhận thay */
+  driverAppCarrierIds?: string[];
+  /** Được tải ảnh, chứng từ khi Hoàn thành chuyến thay tài xế ngay trên dòng */
+  canUpload?: boolean;
 }) {
   const fillDriver = canFillDriver ?? canAssign;
   const [savePending, startSave] = useTransition();
   const [exportPending, startExport] = useTransition();
   const showActions = canAssign || canCancel || rows.some((r) => r.can_approve_dispatch || r.driver_id || r.status !== "cancelled");
   const kindCol = extraColumns.find((c) => c.serviceKind);
+  // Trường bổ sung của chuyến: gõ / chọn trực tiếp trên dòng
+  const extraDefs = useMemo(() => new Map(extraColumns.filter((c) => c.def).map((c) => [c.key, c.def!])), [extraColumns]);
   const dropCol = extraColumns.find((c) => c.dropOff);
 
   const cols = useMemo<Col[]>(() => {
@@ -429,7 +481,7 @@ export function DispatchTable({
   const [visibility, setVisibility] = useState<VisibilityState>(() =>
     Object.fromEntries((view?.hidden ?? cols.filter((c) => c.defaultHidden).map((c) => c.key)).map((k) => [k, false])),
   );
-  const [order, setOrder] = useState<ColumnOrderState>(() => view?.order ?? []);
+  const [order, setOrder] = useState<ColumnOrderState>(() => withContainerOrderColumn(view?.order ?? []));
   const [sizing, setSizing] = useState<ColumnSizingState>(() => view?.widths ?? {});
   const [pinning, setPinning] = useState<ColumnPinningState>(() => ({ left: view?.pinned ?? DEFAULT_PINNED }));
   const [sorting, setSorting] = useState<SortingState>(() => view?.sort ?? []);
@@ -472,8 +524,59 @@ export function DispatchTable({
           // Một xe một lượt: số cont, thứ tự xe, số ngày giao chung cả nhóm (sửa ở chuyến đầu, CSDL chép sang chuyến còn lại);
           // cước theo mã chuyến: một đơn giá (chuyến đầu)
           const head = groupHead(r);
-          return c.key === "actions" ? (
-            <PerTrip r={r}>{(m) => <Actions r={m} canAssign={canAssign} canCancel={canCancel} canDelete={canDelete} canFillDriver={fillDriver} />}</PerTrip>
+          // Gõ / chọn trực tiếp trên dòng (dòng gộp nhiều đơn: sửa ở từng chuyến, mở chi tiết chuyến)
+          const edit = canAssign && !grouped && r.status !== "cancelled";
+          // Tài xế chuyến 3PL: gõ tên (ô Driver3plCell), không chọn trong danh mục tài xế công ty
+          const refField = c.key === "driver_name" && r.carrier_supplier_id ? undefined : REF_COLS[c.key];
+          const def = c.key.startsWith("cf_") ? extraDefs.get(c.key) : undefined;
+          return refField && !grouped ? (
+            <ShipmentRefCell r={r} field={refField} display={c.render(r, now)} editable={edit && (refField !== "driver_id" || !r.carrier_supplier_id)} />
+          ) : c.key === "pickup_at" && !grouped ? (
+            <>
+              <div className="-ml-1">
+                <ShipmentDateCell r={r} field="pickup_at" display={<span className="font-medium">{formatDate(r.pickup_at)}</span>} editable={edit} />
+              </div>
+              {r.expected_delivery_at && formatDate(r.expected_delivery_at) !== formatDate(r.pickup_at) ? (
+                <div className="-ml-1">
+                  <ShipmentDateCell r={r} field="expected_delivery_at" display={<span className="text-xs text-muted-foreground">Giao {formatDate(r.expected_delivery_at)}</span>} editable={edit} />
+                </div>
+              ) : null}
+            </>
+          ) : c.key === "trip_order" && !grouped ? (
+            <ShipmentInputCell r={r} field="trip_order" label="Thứ tự chuyến" display={r.trip_order ? formatNumber(r.trip_order) : null} editable={edit} />
+          ) : c.key === "quantity" && !grouped ? (
+            <ShipmentInputCell r={r} field="quantity" label="Số lượng" display={formatNumber(r.quantity)} editable={edit} />
+          ) : c.key === "requires_pass_through" || c.key === "requires_loading" ? (
+            <PerTrip r={r}>{(m) => <FeeFlagCell r={m} flag={c.key === "requires_loading" ? "loading" : "pass_through"} editable={canAssign} />}</PerTrip>
+          ) : c.key === "notes" && !grouped ? (
+            <ShipmentInputCell r={r} field="notes" label="Ghi chú" display={r.notes} editable={edit} />
+          ) : def && !grouped ? (
+            <CustomFieldCell r={r} def={def} display={c.render(r, now)} editable={edit} />
+          ) : c.key === "route" && !grouped ? (
+            <>
+              {c.render(r, now)}
+              {/* Chưa có điểm hạ rỗng: chọn ngay trong ô Tuyến đường */}
+              {edit && !r.empty_return_name ? (
+                <ShipmentRefCell
+                  r={r}
+                  field="empty_return_location_id"
+                  display={
+                    <span className="flex items-center gap-1 text-xs text-primary">
+                      <ArrowRight className="size-3.5 shrink-0" /> Chọn điểm hạ rỗng
+                    </span>
+                  }
+                  editable
+                />
+              ) : null}
+            </>
+          ) : c.key === "carrier_name" && !grouped ? (
+            <Carrier3plCell r={r} editable={edit} />
+          ) : c.key === "driver_name" && !grouped && r.carrier_supplier_id ? (
+            <Driver3plCell r={r} editable={edit} />
+          ) : c.key === "actions" ? (
+            <PerTrip r={r}>
+              {(m) => <Actions r={m} canAssign={canAssign} canCancel={canCancel} canDelete={canDelete} canFillDriver={fillDriver} canUpload={canUpload} driverAppCarrierIds={driverAppCarrierIds} />}
+            </PerTrip>
           ) : c.key === "vehicle_day_order" ? (
             <VehicleOrderCell r={head} editable={canAssign} />
           ) : c.key === "unit_price" ? (
@@ -484,6 +587,8 @@ export function DispatchTable({
             <DeliveryDaysCell r={head} editable={canAssign} />
           ) : c.key === "container_no" ? (
             <ContainerNoCell r={head} editable={canAssign} />
+          ) : c.key === "container_order_no" ? (
+            <ContainerOrderCell r={head} editable={canAssign} />
           ) : c.key === "vehicle_driver" ? (
             vehicleDriverCell(r, canAssign && !grouped)
           ) : c.key === "plate_number" ? (
@@ -498,7 +603,7 @@ export function DispatchTable({
           );
         },
       })),
-    [cols, canAssign, canCancel, canDelete, fillDriver, now, candidates],
+    [cols, canAssign, canCancel, canDelete, fillDriver, canUpload, now, candidates, driverAppCarrierIds, extraDefs],
   );
 
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -630,7 +735,7 @@ export function DispatchTable({
     .join(", ");
 
   return (
-    <>
+    <ReturnToProvider>
       {toolbar ? (
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">
@@ -769,11 +874,31 @@ export function DispatchTable({
           </table>
         </div>
       )}
-    </>
+    </ReturnToProvider>
   );
 }
 
-function Actions({ r, canAssign, canCancel, canDelete, canFillDriver }: { r: ShipmentListRow; canAssign: boolean; canCancel: boolean; canDelete: boolean; canFillDriver: boolean }) {
+function Actions({
+  r,
+  canAssign,
+  canCancel,
+  canDelete,
+  canFillDriver,
+  canUpload,
+  driverAppCarrierIds,
+}: {
+  r: ShipmentListRow;
+  canAssign: boolean;
+  canCancel: boolean;
+  canDelete: boolean;
+  canFillDriver: boolean;
+  canUpload: boolean;
+  driverAppCarrierIds: string[];
+}) {
+  // Nhà xe 3PL tài xế tự làm trên app (Thành Cảnh, Thế Bùi): GHA không làm thay
+  const driverApp = Boolean(r.carrier_supplier_id && driverAppCarrierIds.includes(r.carrier_supplier_id));
+  // Chuyến 3PL đã có số xe nhưng chưa có tài xế: GHA nhận thay được (tự gắn tài xế đại diện nhà xe)
+  const plateOnly3pl = !r.driver_id && Boolean(r.vehicle_id && r.carrier_supplier_id) && r.status === "draft";
   return (
     <div className="flex flex-wrap justify-end gap-1">
       {canAssign && r.status !== "cancelled" ? <QuickFreightButton compact shipmentId={r.id} code={r.shipment_code} /> : null}
@@ -784,8 +909,13 @@ function Actions({ r, canAssign, canCancel, canDelete, canFillDriver }: { r: Shi
       {canAssign && r.dispatch_approval === "rejected" && r.status === "assigned" ? (
         <ResubmitTripButton compact shipmentId={r.id} shipmentCode={r.shipment_code} reason={r.dispatch_reject_reason} />
       ) : null}
-      {canAssign && r.driver_id && ["assigned", "accepted", "in_transit"].includes(r.status) && r.dispatch_approval !== "pending" && r.dispatch_approval !== "rejected" ? (
-        <ActForDriverQuick shipmentId={r.id} code={r.shipment_code} status={r.status} />
+      {canAssign && !driverApp && ((r.driver_id && ["assigned", "accepted", "in_transit"].includes(r.status)) || plateOnly3pl) && r.dispatch_approval !== "pending" && r.dispatch_approval !== "rejected" ? (
+        <ActForDriverQuick shipmentId={r.id} code={r.shipment_code} status={plateOnly3pl ? "assigned" : r.status} outsourced={Boolean(r.carrier_supplier_id)} canUpload={canUpload} />
+      ) : null}
+      {canAssign && driverApp && ["assigned", "accepted", "in_transit"].includes(r.status) ? (
+        <span className="self-center px-1 text-xs text-muted-foreground" title="Nhà xe này để tài xế tự nhận, bắt đầu, hoàn thành trên app">
+          Tài xế tự làm trên app
+        </span>
       ) : null}
       {canAssign && ASSIGNABLE_STATUSES.includes(r.status) ? (
         <AssignDialog
@@ -817,23 +947,38 @@ function Actions({ r, canAssign, canCancel, canDelete, canFillDriver }: { r: Shi
               />
             ))
         : null}
+      {canAssign && canReleaseShipment(r) ? (
+        <ReleaseShipmentDialog
+          compact
+          shipmentId={r.id}
+          shipmentCode={r.shipment_code}
+          plate={r.plate_number}
+          driverName={r.driver_name}
+          carrierName={r.carrier_name}
+          hasCarrier={Boolean(r.carrier_supplier_id)}
+          grouped={Boolean(r.load_group_id)}
+        />
+      ) : null}
       {canAssign && !LOCKED_STATUSES.includes(r.status) ? (
         <Button asChild variant="ghost" size="sm" className="h-7 px-2" title={`Sửa toàn bộ đơn ${r.order_code}, mở tới chuyến ${r.shipment_code}`}>
-          <Link href={`/dieu-phoi/don-hang/${r.order_id}/sua#chuyen-${r.shipment_code}`}>
+          <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}/sua#chuyen-${r.shipment_code}`}>
             <Pencil /> Sửa
-          </Link>
+          </ReturnLink>
         </Button>
       ) : null}
       {canAssign && r.status !== "cancelled" ? (
         <Button asChild variant="ghost" size="icon" className="size-7" title={`Nhân bản: thêm chuyến giống ${r.shipment_code} vào đơn ${r.order_code}`}>
-          <Link href={`/dieu-phoi/don-hang/${r.order_id}/sua?nhanban=${r.id}`} aria-label={`Nhân bản chuyến ${r.shipment_code}`}>
+          <ReturnLink href={`/dieu-phoi/don-hang/${r.order_id}/sua?nhanban=${r.id}`} aria-label={`Nhân bản chuyến ${r.shipment_code}`}>
             <Copy />
-          </Link>
+          </ReturnLink>
         </Button>
       ) : null}
       {canCancel && CANCELLABLE_STATUSES.includes(r.status) ? <CancelDialog compact shipmentId={r.id} shipmentCode={r.shipment_code} /> : null}
       {canCancel && r.status === "cancelled" ? <RestoreShipmentButton compact shipmentId={r.id} shipmentCode={r.shipment_code} /> : null}
       {canDelete && r.status === "cancelled" ? <DeleteCancelledButton compact ids={[r.id]} label={`chuyến ${r.shipment_code}`} /> : null}
+      {canCancel && (r.status === "driver_completed" || r.status === "closed") ? (
+        <PurgeShipmentButton compact ids={(r as GroupedShipmentRow).group_rows?.map((g) => g.id) ?? [r.id]} label={`chuyến ${r.shipment_code}`} />
+      ) : null}
     </div>
   );
 }
@@ -848,7 +993,17 @@ function vehicleDriverCell(r: ShipmentListRow, editable: boolean) {
           {order}
         </VehiclePlateCell>
       </div>
-      {r.driver_id ? <div className="truncate text-xs text-muted-foreground">{r.driver_name}</div> : null}
+      {editable && !r.carrier_supplier_id && ASSIGNABLE_STATUSES.includes(r.status) ? (
+        <div className="-ml-1 text-xs text-muted-foreground">
+          <ShipmentRefCell r={r} field="driver_id" display={r.driver_name ?? "Chọn tài xế"} editable />
+        </div>
+      ) : editable && r.carrier_supplier_id ? (
+        <div className="-ml-1 text-xs text-muted-foreground">
+          <Driver3plCell r={r} editable />
+        </div>
+      ) : r.driver_id ? (
+        <div className="truncate text-xs text-muted-foreground">{r.driver_name}</div>
+      ) : null}
       {r.carrier_name ? <div className="truncate text-xs font-medium text-violet-700 dark:text-violet-300">3PL {r.carrier_name}</div> : null}
     </>
   );

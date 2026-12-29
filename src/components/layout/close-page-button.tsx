@@ -4,11 +4,13 @@ import { X } from "lucide-react";
 
 /**
  * Nút "Đóng" nổi ở góc dưới bên phải các trang chi tiết (chuyến, đơn hàng, xe, tài xế...):
- * luôn thấy dù đã cuộn xuống nhập chi phí. Quay lại trang trước trong app, không có thì về danh sách.
+ * luôn thấy dù đã cuộn xuống nhập chi phí. Mở từ Điều phối (có ?ve=) thì quay về đúng Điều phối với bộ lọc đang xem;
+ * không thì quay lại trang trước trong app, không có thì về danh sách.
  */
-export function ClosePageButton({ fallbackHref, label = "Đóng" }: { fallbackHref: string; label?: string }) {
+export function ClosePageButton({ fallbackHref, returnHref, label = "Đóng" }: { fallbackHref: string; returnHref?: string | null; label?: string }) {
   const router = useRouter();
   function close() {
+    if (returnHref) return router.push(returnHref);
     let fromApp = false;
     try {
       fromApp = window.history.length > 1 && !!document.referrer && new URL(document.referrer).origin === window.location.origin;

@@ -11,8 +11,10 @@ import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { ReferenceSelect } from "@/components/entities/reference-select";
 import { NumInput } from "@/components/pricing/num-input";
 import { TruckRateMatrix, type MatrixMode } from "@/components/pricing/truck-rate-matrix";
+import { ZoneRateGrid } from "@/components/pricing/zone-rate-grid";
+import type { TableViewConfig } from "@/lib/entities/types";
 import { formatDate, formatNumber, formatVND } from "@/lib/format";
-import { blankCard, quoteTruck, toNum, validateCard, type TruckRateCard } from "@/lib/truck-rate";
+import { blankCard, CARD_KIND_LABEL, isZoneCard, quoteTruck, quoteZone, toNum, validateCard, type ParsedCard, type TruckRateCard } from "@/lib/truck-rate";
 import { downloadRateWorkbook, readRateWorkbook } from "@/lib/truck-rate-excel";
 import { deleteTruckRateCard, saveTruckRateCard } from "./actions";
 
@@ -25,7 +27,12 @@ export function TruckRates({
   canCreate,
   canUpdate,
   canDelete,
+  zoneView,
+  initialEdit,
 }: {
+  zoneView: TableViewConfig | null;
+  /** ?sua=1: mở sẵn chế độ sửa; ?moi=khu-vuc | km: mở sẵn bảng giá mới (từ khung Nhập cước) */
+  initialEdit?: "edit" | "new_zone" | "new_km" | null;
   cards: TruckRateCard[];
   initialId: string | null;
   today: string;
@@ -35,8 +42,16 @@ export function TruckRates({
 }) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(() => cards.find((c) => c.id === initialId)?.id ?? cards[0]?.id ?? null);
-  const [draft, setDraft] = useState<TruckRateCard | null>(null);
+  const [draft, setDraft] = useState<TruckRateCard | null>(() => {
+    if (initialEdit === "new_zone" && canCreate) return blankCard(today, null, "zone_ton");
+    if (initialEdit === "new_km" && canCreate) return blankCard(today);
+    const sel = cards.find((c) => c.id === initialId);
+    return initialEdit === "edit" && canUpdate && sel ? clone(sel) : null;
+  });
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  /** File có nhiều sheet bảng giá: chọn sheet để nhập */
+  const [importChoices, setImportChoices] = useState<(ParsedCard & { sheet: string })[]>([]);
+  const [zoneIdx, setZoneIdx] = useState(-1);
   const [mode, setMode] = useState<MatrixMode>("base");
   const [calc, setCalc] = useState({ km: "", tons: "", fuel: "" });
   const [pending, start] = useTransition();
@@ -46,19 +61,33 @@ export function TruckRates({
   const card = draft ?? selected;
   const editing = draft !== null;
 
+  const zone = isZoneCard(card);
+  const zoneQuote = useMemo(
+    () =>
+      card && zone
+        ? quoteZone(card, {
+            zoneIndex: zoneIdx,
+            tons: toNum(calc.tons),
+            fuelPrice: toNum(calc.fuel),
+          })
+        : null,
+    [card, zone, zoneIdx, calc],
+  );
   const quote = useMemo(() => {
-    if (!card) return null;
+    if (!card || isZoneCard(card)) return null;
     const km = toNum(calc.km);
     const tons = toNum(calc.tons);
     if (km === null && tons === null) return null;
     return quoteTruck(card, { km, tons, fuelPrice: toNum(calc.fuel) });
   }, [card, calc]);
-  const fuelPct = quote?.fuelPct ?? card?.default_fuel_pct ?? 0;
+  const fuelPct = (zone ? zoneQuote?.fuelPct : quote?.fuelPct) ?? card?.default_fuel_pct ?? 0;
 
   const pick = (id: string) => {
     if (editing && !confirm("Bỏ các thay đổi chưa lưu?")) return;
     setDraft(null);
     setImportWarnings([]);
+    setImportChoices([]);
+    setZoneIdx(-1);
     setSelectedId(id);
     router.replace(`/bang-gia/xe-tai?id=${id}`, { scroll: false });
   };
@@ -100,12 +129,23 @@ export function TruckRates({
     });
   };
 
+  const applyParsed = (parsed: ParsedCard) => {
+    setDraft(parsed.card);
+    setImportWarnings(parsed.warnings);
+    toast.success(
+      isZoneCard(parsed.card)
+        ? `Đã đọc ${parsed.card.zone_rates?.length ?? 0} khu vực giao, ${parsed.card.fuel_bands.length} mức giá dầu. Đặt tên, kiểm tra rồi bấm Lưu.`
+        : `Đã đọc ${parsed.card.distance_bands.length} khoảng km × ${parsed.card.weight_bands.length} trọng tải. Kiểm tra rồi bấm Lưu.`,
+    );
+  };
+
   const importFile = async (f: File) => {
     try {
-      const parsed = await readRateWorkbook(await f.arrayBuffer(), f.name, today);
-      setDraft(parsed.card);
-      setImportWarnings(parsed.warnings);
-      toast.success(`Đã đọc ${parsed.card.distance_bands.length} khoảng km × ${parsed.card.weight_bands.length} trọng tải. Kiểm tra rồi bấm Lưu.`);
+      const list = await readRateWorkbook(await f.arrayBuffer(), f.name, today);
+      if (list.length > 1) {
+        setImportChoices(list);
+        toast.info(`File có ${list.length} sheet bảng giá: chọn sheet cần nhập.`);
+      } else applyParsed(list[0]);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Không đọc được file.");
     }
@@ -124,7 +164,7 @@ export function TruckRates({
               {!cards.length ? <option value="">Chưa có bảng giá</option> : null}
               {cards.map((c) => (
                 <option key={c.id!} value={c.id!}>
-                  {`${c.code} · ${c.name}${c.customer_name ? ` · ${c.customer_name}` : ""}${c.status === "inactive" ? " (ngừng)" : ""}`}
+                  {`${c.code} · ${c.name} · ${CARD_KIND_LABEL[c.card_kind ?? "km_ton"]}${c.customer_name ? ` · ${c.customer_name}` : ""}${c.status === "inactive" ? " (ngừng)" : ""}`}
                 </option>
               ))}
             </NativeSelect>
@@ -155,15 +195,22 @@ export function TruckRates({
             ) : null}
             {canCreate ? (
               <>
-                <Button variant="outline" onClick={() => setDraft(blankCard(today))}>
-                  <Plus /> Thêm mới
+                <Button variant="outline" onClick={() => setDraft(blankCard(today))} title="Bảng giá ma trận khoảng km × trọng tải (đ/chuyến)">
+                  <Plus /> Thêm mới (km × tấn)
+                </Button>
+                <Button variant="outline" onClick={() => setDraft(blankCard(today, null, "zone_ton"))} title="Bảng giá theo khu vực giao, đơn giá/tấn (như báo giá Trần Đại Nghĩa)">
+                  <Plus /> Thêm mới (theo khu vực, đ/tấn)
                 </Button>
                 {selected ? (
                   <Button variant="outline" onClick={() => setDraft(blankCard(today, selected))} title="Tạo bảng giá mới cùng khung km, trọng tải, giá (vd cho khách hàng khác hoặc kỳ giá mới)">
                     <Copy /> Sao chép
                   </Button>
                 ) : null}
-                <Button variant="outline" onClick={() => fileRef.current?.click()} title="Đọc file theo mẫu BANG_GIA_NOI_BO.xlsx">
+                <Button
+                  variant="outline"
+                  onClick={() => fileRef.current?.click()}
+                  title="Đọc file theo mẫu BANG_GIA_NOI_BO.xlsx (km × tấn) hoặc báo giá theo khu vực giao (Giá tiền/tấn); file nhiều sheet thì chọn sheet"
+                >
                   <FileUp /> Nhập từ Excel
                 </Button>
                 <input
@@ -193,6 +240,30 @@ export function TruckRates({
         )}
       </div>
 
+      {importChoices.length ? (
+        <Alert>
+          <AlertDescription className="flex flex-wrap items-center gap-2">
+            <span>File có nhiều sheet bảng giá, chọn sheet để nhập (nhập xong sheet này bấm Lưu, rồi Nhập từ Excel lại để chọn sheet khác):</span>
+            {importChoices.map((c) => (
+              <Button
+                key={c.sheet}
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setImportChoices([]);
+                  applyParsed(c);
+                }}
+              >
+                {c.sheet} ({isZoneCard(c.card) ? `${c.card.zone_rates?.length ?? 0} khu vực` : `${c.card.distance_bands.length} khoảng km`})
+              </Button>
+            ))}
+            <Button size="sm" variant="ghost" onClick={() => setImportChoices([])}>
+              <X /> Bỏ
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {importWarnings.length ? (
         <Alert>
           <AlertDescription>
@@ -216,7 +287,76 @@ export function TruckRates({
           {editing ? <CardInfoEditor card={card} update={update} /> : <CardInfo card={card} />}
 
           {/* Tính cước nhanh */}
-          {!editing ? (
+          {!editing && zone ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Calculator className="size-4" /> Tính cước
+                </CardTitle>
+                <CardDescription>
+                  Bấm một dòng trong bảng để chọn khu vực giao, nhập trọng lượng. Cước = Đơn giá/tấn × số tấn
+                  {card.min_tons ? ` (dưới ${formatNumber(card.min_tons)} tấn tính ${formatNumber(card.min_tons)} tấn)` : ""} × (1 + % dầu). Nhập giá dầu để lấy % dầu theo bảng hệ số.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>Khu vực giao</Label>
+                    <NativeSelect value={String(zoneIdx)} onChange={(e) => setZoneIdx(Number(e.target.value))}>
+                      <option value="-1">– Chọn khu vực –</option>
+                      {(card.zone_rates ?? []).map((z, i) => (
+                        <option key={i} value={i}>
+                          {z.pickup ? `${z.pickup} → ` : ""}
+                          {z.destination}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="calc-tons">Trọng lượng (tấn)</Label>
+                    <Input id="calc-tons" inputMode="decimal" value={calc.tons} onChange={(e) => setCalc((s) => ({ ...s, tons: e.target.value }))} placeholder="vd 4.2" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="calc-fuel">Giá dầu (đ/lít, tùy chọn)</Label>
+                    <Input id="calc-fuel" inputMode="decimal" value={calc.fuel} onChange={(e) => setCalc((s) => ({ ...s, fuel: e.target.value }))} placeholder="vd 23,500" />
+                  </div>
+                </div>
+                {zoneQuote && zoneIdx >= 0 ? (
+                  <div className="space-y-2">
+                    {zoneQuote.warnings.length ? (
+                      <Alert>
+                        <AlertDescription>{zoneQuote.warnings.join(" ")}</AlertDescription>
+                      </Alert>
+                    ) : null}
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      <Stat label="Đơn giá/tấn chưa dầu" value={zoneQuote.pricePerTon === null ? "–" : formatVND(zoneQuote.pricePerTon)} />
+                      <Stat label="Số tấn tính tiền" value={zoneQuote.billableTons === null ? "–" : formatNumber(zoneQuote.billableTons)} />
+                      <Stat label="Đơn giá chuyến chưa dầu" value={zoneQuote.tripPrice === null ? "–" : formatVND(zoneQuote.tripPrice)} strong />
+                      <Stat label={`Cước = Đơn giá × (1 + ${formatNumber(zoneQuote.fuelPct)}%)`} value={zoneQuote.freight === null ? "–" : formatVND(zoneQuote.freight)} strong />
+                    </div>
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {zone ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">Bảng đơn giá vận chuyển theo khu vực giao (đ/tấn, chưa hỗ trợ dầu)</CardTitle>
+                {!editing ? <CardDescription>Các cột &quot;Giá/tấn sau x%&quot; = đơn giá × hệ số dầu theo từng khoảng giá dầu (rê chuột vào tiêu đề để xem khoảng giá dầu).</CardDescription> : null}
+              </CardHeader>
+              <CardContent className={editing ? undefined : "p-0"}>
+                {editing ? (
+                  <ZoneEditor card={card} update={update} />
+                ) : (
+                  <ZoneRateGrid card={card} view={zoneView} tableKey="truck_zone_rates" billableTons={zoneQuote?.billableTons ?? null} fuelPct={fuelPct} selected={zoneIdx} onSelect={setZoneIdx} />
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {!editing && !zone ? (
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -245,42 +385,49 @@ export function TruckRates({
           ) : null}
 
           {/* Bảng cước */}
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="text-base">Bảng đơn giá vận chuyển chưa hỗ trợ dầu (đ/chuyến)</CardTitle>
-                {!editing ? (
-                  <div className="flex flex-wrap gap-1 rounded-md border p-0.5 text-sm">
-                    {(
-                      [
-                        ["base", "Đơn giá chưa dầu"],
-                        ["fuel", `Cước theo % dầu ${formatNumber(fuelPct)}%`],
-                      ] as const
-                    ).map(([k, l]) => (
-                      <button
-                        key={k}
-                        type="button"
-                        className={`rounded px-3 py-1 ${mode === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
-                        onClick={() => setMode(k)}
-                      >
-                        {l}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            </CardHeader>
-            <CardContent>
-              {editing ? (
-                <MatrixEditor card={card} update={update} />
-              ) : (
-                <TruckRateMatrix card={card} mode={mode} fuelPct={fuelPct} highlight={quote && quote.distanceIndex >= 0 && quote.weightIndex >= 0 ? { di: quote.distanceIndex, wi: quote.weightIndex } : null} />
-              )}
-            </CardContent>
-          </Card>
+          {!zone ? (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-base">Bảng đơn giá vận chuyển chưa hỗ trợ dầu (đ/chuyến)</CardTitle>
+                  {!editing ? (
+                    <div className="flex flex-wrap gap-1 rounded-md border p-0.5 text-sm">
+                      {(
+                        [
+                          ["base", "Đơn giá chưa dầu"],
+                          ["fuel", `Cước theo % dầu ${formatNumber(fuelPct)}%`],
+                        ] as const
+                      ).map(([k, l]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`rounded px-3 py-1 ${mode === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                          onClick={() => setMode(k)}
+                        >
+                          {l}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </CardHeader>
+              <CardContent>
+                {editing ? (
+                  <MatrixEditor card={card} update={update} />
+                ) : (
+                  <TruckRateMatrix
+                    card={card}
+                    mode={mode}
+                    fuelPct={fuelPct}
+                    highlight={quote && quote.distanceIndex >= 0 && quote.weightIndex >= 0 ? { di: quote.distanceIndex, wi: quote.weightIndex } : null}
+                  />
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <LoadingFees card={card} editing={editing} update={update} highlight={quote?.weightIndex ?? -1} />
+            {!zone ? <LoadingFees card={card} editing={editing} update={update} highlight={quote?.weightIndex ?? -1} /> : null}
             <FuelBands card={card} editing={editing} update={update} fuelPrice={toNum(calc.fuel)} />
           </div>
         </>
@@ -326,8 +473,19 @@ function CardInfo({ card }: { card: TruckRateCard }) {
         Áp dụng: <b>{card.customer_name ?? "Nội bộ, mọi khách hàng"}</b>
       </span>
       <span>
-        Giá trong bảng: <b>đơn giá chưa hỗ trợ dầu</b> · % dầu mặc định: <b>{formatNumber(card.default_fuel_pct)}%</b>
+        Giá trong bảng: <b>đơn giá chưa hỗ trợ dầu{isZoneCard(card) ? " theo tấn" : ""}</b> · % dầu mặc định: <b>{formatNumber(card.default_fuel_pct)}%</b>
       </span>
+      {isZoneCard(card) ? (
+        <span>
+          Kiểu: <b>theo khu vực giao (đ/tấn)</b>
+          {card.min_tons ? (
+            <>
+              {" "}
+              · dưới <b>{formatNumber(card.min_tons)} tấn</b> tính {formatNumber(card.min_tons)} tấn
+            </>
+          ) : null}
+        </span>
+      ) : null}
       <span>
         Hiệu lực: <b>{formatDate(card.effective_from)}</b>
         {card.effective_to ? ` – ${formatDate(card.effective_to)}` : ""}
@@ -365,6 +523,12 @@ function CardInfoEditor({ card, update }: { card: TruckRateCard; update: (fn: (c
           <Label title="Dùng khi tính cước mà không nhập giá dầu">% hỗ trợ dầu mặc định</Label>
           <NumInput value={card.default_fuel_pct} allowEmpty={false} className="h-9" onChange={(v) => update((c) => void (c.default_fuel_pct = v ?? 0))} />
         </div>
+        {isZoneCard(card) ? (
+          <div className="space-y-1.5">
+            <Label title="Đơn hàng dưới số tấn này tính tiền bằng số tấn này">Số tấn tối thiểu tính tiền</Label>
+            <NumInput value={card.min_tons ?? null} className="h-9" onChange={(v) => update((c) => void (c.min_tons = v))} />
+          </div>
+        ) : null}
         <div className="space-y-1.5">
           <Label htmlFor="rc-from">Hiệu lực từ</Label>
           <Input id="rc-from" type="date" value={card.effective_from} onChange={(e) => update((c) => void (c.effective_from = e.target.value))} />
@@ -395,7 +559,11 @@ function MatrixEditor({ card, update }: { card: TruckRateCard; update: (fn: (c: 
       const last = c.distance_bands.at(-1);
       const from = last ? last.to_km + 0.001 : 0;
       const to = last ? last.to_km + 10 : 15;
-      c.distance_bands.push({ from_km: from, to_km: to, label: `Từ ${formatNumber(Math.floor(from))} - ${formatNumber(to)} KM` });
+      c.distance_bands.push({
+        from_km: from,
+        to_km: to,
+        label: `Từ ${formatNumber(Math.floor(from))} - ${formatNumber(to)} KM`,
+      });
       c.prices.push(c.weight_bands.map(() => null));
     });
   const addCol = () =>
@@ -403,7 +571,12 @@ function MatrixEditor({ card, update }: { card: TruckRateCard; update: (fn: (c: 
       const last = c.weight_bands.at(-1);
       const from = last ? last.to_ton + 0.001 : 0;
       const to = last ? last.to_ton + 5 : 2.5;
-      c.weight_bands.push({ from_ton: from, to_ton: to, label: `${formatNumber(Math.floor(from))} - ${formatNumber(to)} tấn`, loading_fee: null });
+      c.weight_bands.push({
+        from_ton: from,
+        to_ton: to,
+        label: `${formatNumber(Math.floor(from))} - ${formatNumber(to)} tấn`,
+        loading_fee: null,
+      });
       c.prices.forEach((r) => r.push(null));
     });
   return (
@@ -486,6 +659,64 @@ function MatrixEditor({ card, update }: { card: TruckRateCard; update: (fn: (c: 
           <Plus /> Thêm cột trọng tải
         </Button>
       </div>
+    </div>
+  );
+}
+
+function ZoneEditor({ card, update }: { card: TruckRateCard; update: (fn: (c: TruckRateCard) => void) => void }) {
+  const zones = card.zone_rates ?? [];
+  return (
+    <div className="space-y-2">
+      <div className="overflow-auto rounded-md border">
+        <table className="w-full border-collapse text-sm">
+          <thead className="bg-muted">
+            <tr className="[&>th]:border-r [&>th]:border-b [&>th]:px-2 [&>th]:py-1.5 [&>th]:text-left">
+              <th className="w-10">STT</th>
+              <th className="w-44">Điểm lấy hàng</th>
+              <th>Khu vực giao (tách bằng dấu phẩy)</th>
+              <th className="w-40 !text-right">Đơn giá/tấn chưa dầu</th>
+              <th className="w-10" />
+            </tr>
+          </thead>
+          <tbody>
+            {zones.map((z, i) => (
+              <tr key={i} className="border-b">
+                <td className="border-r px-2 text-right tabular-nums">{i + 1}</td>
+                <td className="border-r p-1">
+                  <Input className="h-8" value={z.pickup} onChange={(e) => update((c) => void (c.zone_rates![i].pickup = e.target.value))} />
+                </td>
+                <td className="border-r p-1">
+                  <Input className="h-8" value={z.destination} onChange={(e) => update((c) => void (c.zone_rates![i].destination = e.target.value))} />
+                </td>
+                <td className="border-r p-1">
+                  <NumInput value={z.price} onChange={(v) => update((c) => void (c.zone_rates![i].price = v))} />
+                </td>
+                <td className="px-1 text-center">
+                  <button type="button" className="text-destructive" title="Xóa dòng" onClick={() => update((c) => void c.zone_rates!.splice(i, 1))}>
+                    <X className="size-4" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() =>
+          update((c) => {
+            c.zone_rates = c.zone_rates ?? [];
+            c.zone_rates.push({
+              pickup: c.zone_rates.at(-1)?.pickup ?? "",
+              destination: "",
+              price: null,
+            });
+          })
+        }
+      >
+        <Plus /> Thêm khu vực
+      </Button>
     </div>
   );
 }
@@ -600,7 +831,11 @@ function FuelBands({ card, editing, update, fuelPrice }: { card: TruckRateCard; 
             onClick={() =>
               update((c) => {
                 const last = c.fuel_bands.at(-1);
-                c.fuel_bands.push({ from_price: last ? last.to_price + 1 : 19250, to_price: last ? last.to_price + 4000 : 21999, factor: last ? Math.round((last.factor + 0.05) * 100) / 100 : 1 });
+                c.fuel_bands.push({
+                  from_price: last ? last.to_price + 1 : 19250,
+                  to_price: last ? last.to_price + 4000 : 21999,
+                  factor: last ? Math.round((last.factor + 0.05) * 100) / 100 : 1,
+                });
               })
             }
           >

@@ -3,7 +3,10 @@ import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { CheckCheck, Download, FilePlus2, ListPlus, Loader2, Plus, Printer, Save, Trash2 } from "lucide-react";
+import { CheckCheck, Download, FilePlus2, ListPlus, Loader2, Plus, Printer, Save, Trash2, Undo2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { ReportGrid, type ReportColumn } from "@/components/grid/report-grid";
+import type { TableViewConfig } from "@/lib/entities/types";
 import { Button } from "@/components/ui/button";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,9 +19,8 @@ import {
   deletePaymentForm,
   listInvoicesForForm,
   listOverheadForForm,
-  markInvoicesPaid,
-  markOverheadPaid,
   savePaymentForm,
+  setPaymentFormPaid,
   type InvoicePick,
   type OverheadPick,
 } from "./actions";
@@ -32,25 +34,41 @@ export type SavedForm = {
   requester_name: string;
   content: string;
   amount: number;
+  payment_method: "cash" | "transfer";
+  payment_status: "paid" | "unpaid";
+  paid_date: string;
+  paid_note: string;
 };
+
+export type PaidInfo = { status: "paid" | "unpaid"; date: string; note: string };
+
+const PAY_STATUS = { unpaid: "Chưa thanh toán", paid: "Đã thanh toán" } as const;
 
 type Can = { create: boolean; update: boolean; delete: boolean; markPaid: boolean; pickOverhead: boolean };
 
-const fold = (v: string) =>
-  v
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/đ/g, "d")
-    .replace(/Đ/g, "D")
-    .toLowerCase();
-
-export function PaymentFormEditor({ initial, saved, can }: { initial: PaymentFormData; saved: SavedForm[]; can: Can }) {
+export function PaymentFormEditor({
+  initial,
+  saved,
+  paid: paidInitial,
+  view,
+  can,
+}: {
+  initial: PaymentFormData;
+  saved: SavedForm[];
+  paid: PaidInfo | null;
+  view: TableViewConfig | null;
+  can: Can;
+}) {
   const router = useRouter();
   const [d, setD] = useState<PaymentFormData>(initial);
   const [pending, start] = useTransition();
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pickOpen, setPickOpen] = useState<null | "invoice" | "overhead">(null);
-  const [term, setTerm] = useState("");
+  const [paid, setPaid] = useState<PaidInfo>(paidInitial ?? { status: "unpaid", date: "", note: "" });
+  const [payDate, setPayDate] = useState(() => paidInitial?.date || todayVN());
+  const [payNote, setPayNote] = useState(paidInitial?.note ?? "");
+  const [markItems, setMarkItems] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "paid">("all");
   const isPay = d.form_type === "payment";
   const total = formTotal(d);
   const set = <K extends keyof PaymentFormData>(k: K, v: PaymentFormData[K]) => setD((x) => ({ ...x, [k]: v }));
@@ -78,18 +96,15 @@ export function PaymentFormEditor({ initial, saved, can }: { initial: PaymentFor
       router.replace("/in-phieu");
     });
   }
-  function markPaid() {
+  function confirmPaid(isPaid: boolean) {
+    if (!d.id) return;
+    if (!isPaid && !window.confirm(`Chuyển phiếu ${d.code} về Chưa thanh toán?`)) return;
     start(async () => {
-      const date = todayVN();
-      if (d.invoice_ids.length) {
-        const r = await markInvoicesPaid({ ids: d.invoice_ids, date });
-        if (!r.ok) return void toast.error(r.error);
-      }
-      if (d.overhead_ids.length) {
-        const r = await markOverheadPaid({ ids: d.overhead_ids, date });
-        if (!r.ok) return void toast.error(r.error);
-      }
-      toast.success("Đã đánh dấu là đã thanh toán.");
+      const r = await setPaymentFormPaid({ id: d.id!, paid: isPaid, date: payDate, note: payNote, markItems });
+      if (!r.ok) return void toast.error(r.error);
+      toast.success(r.message ?? "Đã lưu.");
+      setPaid(isPaid ? { status: "paid", date: payDate, note: payNote.trim() } : { status: "unpaid", date: "", note: "" });
+      router.refresh();
     });
   }
 
@@ -127,10 +142,64 @@ export function PaymentFormEditor({ initial, saved, can }: { initial: PaymentFor
     }
   }
 
-  const list = useMemo(() => {
-    const q = fold(term.trim());
-    return q ? saved.filter((f) => fold(`${f.code} ${f.requester_name} ${f.content}`).includes(q)) : saved;
-  }, [saved, term]);
+  const list = useMemo(() => (statusFilter === "all" ? saved : saved.filter((f) => f.payment_status === statusFilter)), [saved, statusFilter]);
+  const unpaidTotal = useMemo(() => saved.filter((f) => f.payment_status === "unpaid").reduce((a, f) => a + f.amount, 0), [saved]);
+  const columns = useMemo<ReportColumn<SavedForm>[]>(
+    () => [
+      {
+        key: "code",
+        label: "Số phiếu",
+        width: 130,
+        value: (f) => f.code,
+        render: (f) => (
+          <Link href={`/in-phieu?id=${f.id}`} className={cn("font-medium text-primary hover:underline", f.id === d.id && "underline")}>
+            {f.code}
+          </Link>
+        ),
+      },
+      {
+        key: "form_type",
+        label: "Loại",
+        width: 100,
+        kind: "select",
+        options: [
+          { value: "payment", label: "Thanh toán" },
+          { value: "advance", label: "Tạm ứng" },
+        ],
+        value: (f) => f.form_type,
+        render: (f) => (f.form_type === "advance" ? "Tạm ứng" : "Thanh toán"),
+      },
+      { key: "form_date", label: "Ngày lập", width: 100, kind: "date", value: (f) => f.form_date, render: (f) => formatDate(f.form_date) },
+      { key: "requester_name", label: "Người đề nghị", width: 160, value: (f) => f.requester_name },
+      { key: "content", label: "Nội dung", width: 360, value: (f) => f.content },
+      { key: "amount", label: "Số tiền", width: 130, align: "right", kind: "number", value: (f) => f.amount, render: (f) => formatVND(f.amount) },
+      {
+        key: "payment_method",
+        label: "Hình thức",
+        width: 110,
+        kind: "select",
+        options: [
+          { value: "cash", label: "Tiền mặt" },
+          { value: "transfer", label: "Chuyển khoản" },
+        ],
+        value: (f) => f.payment_method,
+        render: (f) => (f.payment_method === "transfer" ? "Chuyển khoản" : "Tiền mặt"),
+        defaultHidden: true,
+      },
+      {
+        key: "payment_status",
+        label: "Trạng thái",
+        width: 130,
+        kind: "select",
+        options: Object.entries(PAY_STATUS).map(([value, label]) => ({ value, label })),
+        value: (f) => f.payment_status,
+        render: (f) => <Badge variant={f.payment_status === "paid" ? "success" : "warning"}>{PAY_STATUS[f.payment_status]}</Badge>,
+      },
+      { key: "paid_date", label: "Ngày thanh toán", width: 115, kind: "date", value: (f) => f.paid_date, render: (f) => (f.paid_date ? formatDate(f.paid_date) : "") },
+      { key: "paid_note", label: "Ghi chú thanh toán", width: 200, value: (f) => f.paid_note },
+    ],
+    [d.id],
+  );
 
   return (
     <>
@@ -280,14 +349,23 @@ export function PaymentFormEditor({ initial, saved, can }: { initial: PaymentFor
               <Input id="pf-notes" value={d.notes} onChange={(e) => set("notes", e.target.value)} />
             </F>
           </div>
-          {d.id && (d.overhead_ids.length || d.invoice_ids.length) && can.markPaid ? (
-            <Button type="button" variant="outline" size="sm" onClick={markPaid} disabled={pending}>
-              <CheckCheck /> Đã chi tiền: đánh dấu{" "}
-              {[d.invoice_ids.length ? `${d.invoice_ids.length} hóa đơn mua vào` : "", d.overhead_ids.length ? `${d.overhead_ids.length} khoản chi ngoài chuyến` : ""]
+          {d.id ? (
+            <PaidPanel
+              paid={paid}
+              canEdit={can.markPaid}
+              pending={pending}
+              date={payDate}
+              note={payNote}
+              onDate={setPayDate}
+              onNote={setPayNote}
+              itemsLabel={[d.invoice_ids.length ? `${d.invoice_ids.length} hóa đơn mua vào` : "", d.overhead_ids.length ? `${d.overhead_ids.length} khoản chi ngoài chuyến` : ""]
                 .filter(Boolean)
-                .join(" và ")}{" "}
-              là đã thanh toán
-            </Button>
+                .join(" và ")}
+              markItems={markItems}
+              onMarkItems={setMarkItems}
+              onConfirm={() => confirmPaid(true)}
+              onUndo={() => confirmPaid(false)}
+            />
           ) : null}
         </div>
 
@@ -297,47 +375,30 @@ export function PaymentFormEditor({ initial, saved, can }: { initial: PaymentFor
       </div>
 
       <div className="mt-6 print:hidden">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <h3 className="text-base font-semibold">Phiếu đã lập</h3>
-          <Input className="h-8 w-64" placeholder="Tìm số phiếu, người đề nghị, nội dung…" value={term} onChange={(e) => setTerm(e.target.value)} />
-        </div>
-        <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full text-sm">
-            <thead className="bg-[var(--grid-head,#eef4fb)] text-left font-semibold">
-              <tr className="[&>th]:border-r [&>th]:px-2 [&>th]:py-1.5">
-                <th>Số phiếu</th>
-                <th>Loại</th>
-                <th>Ngày</th>
-                <th>Người đề nghị</th>
-                <th>Nội dung</th>
-                <th className="text-right">Số tiền</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((f) => (
-                <tr key={f.id} className={cn("border-t [&>td]:border-r [&>td]:px-2 [&>td]:py-1", f.id === d.id && "bg-primary/10")}>
-                  <td>
-                    <Link href={`/in-phieu?id=${f.id}`} className="font-medium text-primary hover:underline">
-                      {f.code}
-                    </Link>
-                  </td>
-                  <td>{f.form_type === "advance" ? "Tạm ứng" : "Thanh toán"}</td>
-                  <td>{formatDate(f.form_date)}</td>
-                  <td>{f.requester_name}</td>
-                  <td className="max-w-[420px] truncate">{f.content}</td>
-                  <td className="text-right tabular-nums">{formatVND(f.amount)}</td>
-                </tr>
-              ))}
-              {!list.length ? (
-                <tr>
-                  <td colSpan={6} className="px-2 py-6 text-center text-muted-foreground">
-                    Chưa có phiếu nào.
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
+        <h3 className="mb-2 text-base font-semibold">Phiếu đã lập</h3>
+        <ReportGrid
+          tableKey="payment_request_forms"
+          rows={list}
+          columns={columns}
+          view={view}
+          getRowId={(f) => f.id}
+          defaultPinned={["code"]}
+          searchPlaceholder="Tìm số phiếu, người đề nghị, nội dung…"
+          emptyText={statusFilter === "all" ? "Chưa có phiếu nào." : `Không có phiếu ${PAY_STATUS[statusFilter].toLowerCase()}.`}
+          toolbar={
+            <>
+              <NativeSelect aria-label="Lọc trạng thái thanh toán" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} className="h-8 w-auto text-sm">
+                <option value="all">Tất cả trạng thái</option>
+                <option value="unpaid">Chưa thanh toán</option>
+                <option value="paid">Đã thanh toán</option>
+              </NativeSelect>
+              <span className="text-sm text-muted-foreground">
+                Chưa thanh toán: <b className="tabular-nums text-foreground">{formatVND(unpaidTotal)}</b>
+              </span>
+            </>
+          }
+          footer={(rows) => ({ code: `${rows.length} phiếu`, amount: <b>{formatVND(rows.reduce((a, f) => a + f.amount, 0))}</b> })}
+        />
       </div>
 
       {pickOpen === "overhead" ? (
@@ -548,5 +609,82 @@ function PickDialog<T extends PickRow>({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Khung xác nhận phiếu đã được thanh toán (ngày thanh toán + ghi chú) */
+function PaidPanel({
+  paid,
+  canEdit,
+  pending,
+  date,
+  note,
+  onDate,
+  onNote,
+  itemsLabel,
+  markItems,
+  onMarkItems,
+  onConfirm,
+  onUndo,
+}: {
+  paid: PaidInfo;
+  canEdit: boolean;
+  pending: boolean;
+  date: string;
+  note: string;
+  onDate: (v: string) => void;
+  onNote: (v: string) => void;
+  itemsLabel: string;
+  markItems: boolean;
+  onMarkItems: (v: boolean) => void;
+  onConfirm: () => void;
+  onUndo: () => void;
+}) {
+  if (paid.status === "paid") {
+    return (
+      <div className="space-y-2 rounded-md border border-emerald-300 bg-emerald-50 p-2.5 text-sm dark:border-emerald-800 dark:bg-emerald-950/40">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="success">Đã thanh toán</Badge>
+          <span>ngày {formatDate(paid.date)}</span>
+          {canEdit ? (
+            <Button type="button" variant="ghost" size="sm" className="ml-auto h-7" onClick={onUndo} disabled={pending}>
+              <Undo2 /> Hủy xác nhận
+            </Button>
+          ) : null}
+        </div>
+        {paid.note ? <div className="text-muted-foreground">Ghi chú: {paid.note}</div> : null}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+      <div className="flex items-center gap-2">
+        <Badge variant="warning">Chưa thanh toán</Badge>
+        {!canEdit ? <span className="text-muted-foreground">Kế toán / Giám đốc xác nhận khi đã chi tiền.</span> : null}
+      </div>
+      {canEdit ? (
+        <>
+          <div className="grid gap-2 sm:grid-cols-[150px_minmax(0,1fr)]">
+            <div className="space-y-1">
+              <Label htmlFor="pf-paid-date">Ngày thanh toán</Label>
+              <Input id="pf-paid-date" type="date" value={date} onChange={(e) => onDate(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="pf-paid-note">Ghi chú (số UNC, người nhận…)</Label>
+              <Input id="pf-paid-note" value={note} maxLength={500} onChange={(e) => onNote(e.target.value)} />
+            </div>
+          </div>
+          {itemsLabel ? (
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-0.5" checked={markItems} onChange={(e) => onMarkItems(e.target.checked)} />
+              <span>Đồng thời đánh dấu {itemsLabel} của phiếu là đã trả</span>
+            </label>
+          ) : null}
+          <Button type="button" size="sm" onClick={onConfirm} disabled={pending || !date}>
+            {pending ? <Loader2 className="animate-spin" /> : <CheckCheck />} Xác nhận đã thanh toán
+          </Button>
+        </>
+      ) : null}
+    </div>
   );
 }

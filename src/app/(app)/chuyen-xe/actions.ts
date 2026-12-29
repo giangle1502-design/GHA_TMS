@@ -2,16 +2,20 @@
 import ExcelJS from "exceljs";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { attachContainerNo } from "@/lib/shipment-container";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
+import { statementRouteLabel } from "@/lib/freight-statement";
 import { formatDate, todayVN } from "@/lib/format";
 import { isUuid, splitCustom, validateRecord } from "@/lib/entities/record";
 import { LOCKED_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipmentStatus } from "@/lib/status";
 import { formatValue } from "@/lib/entities/record";
 import { computeFormula } from "@/lib/formula";
 import { formulaVars } from "@/lib/entities/definitions";
-import { applyShipmentFilters, parseShipmentFilters, shipmentCustomFields } from "@/lib/shipments-query";
+import { applyShipmentFilters, parseShipmentFilters, shipmentCustomFields, shipmentIdsByContainer } from "@/lib/shipments-query";
 import type { ShipmentListRow } from "@/lib/shipments";
+import { FEE_KINDS, loadFeeCells } from "@/lib/shipment-fee-cells";
+import { saveRevenueCost } from "@/lib/finance/revenue-cost-actions";
 
 /** Các trường được sửa nhanh trên bảng; mọi thay đổi được ghi nhật ký hệ thống (trigger audit) */
 const EDITABLE = {
@@ -20,7 +24,10 @@ const EDITABLE = {
   surcharge_amount: z.number().min(0, "Phụ phí không được âm").max(100_000_000_000),
   fuel_support_rate: z.number().min(0).max(100, "Tỷ lệ hỗ trợ dầu từ 0 đến 100").nullable(),
   notes: z.string().trim().max(1000).nullable(),
+  trip_order: z.number().int().min(1, "Thứ tự chuyến từ 1 đến 99").max(99, "Thứ tự chuyến từ 1 đến 99").nullable(),
 } as const;
+/** Trường không phải giá: sửa được cả khi chuyến đã lập công nợ */
+const NON_PRICE: EditableField[] = ["notes", "trip_order"];
 export type EditableField = keyof typeof EDITABLE;
 
 export async function updateShipmentField(
@@ -35,10 +42,11 @@ export async function updateShipmentField(
     const parsed = EDITABLE[field].safeParse(field === "notes" ? (value === "" ? null : value) : value);
     if (!parsed.success) throw new ActionError(parsed.error.issues[0]?.message ?? "Giá trị không hợp lệ.");
     const supabase = await createClient();
-    const { data: cur, error: curErr } = await supabase.from("shipments").select("status, fuel_support_base").eq("id", id).maybeSingle();
+    const { data: cur, error: curErr } = await supabase.from("shipments").select("status, fuel_support_base, receivable_id").eq("id", id).maybeSingle();
     if (curErr) throw curErr;
     if (!cur) throw new ActionError("Không tìm thấy chuyến.");
     if (field !== "notes" && LOCKED_STATUSES.includes(cur.status)) throw new ActionError("Chuyến đã hủy, không sửa được giá.");
+    if (!NON_PRICE.includes(field) && cur.receivable_id) throw new ActionError("Chuyến đã lập công nợ phải thu, không sửa được giá (hủy phiếu công nợ trước).");
     const patch: Record<string, unknown> = { [field]: parsed.data };
     // Nhập tỷ lệ hỗ trợ dầu cho chuyến chưa có cơ sở tính: mặc định tính trên doanh thu cước
     if (field === "fuel_support_rate") {
@@ -55,6 +63,33 @@ export async function updateShipmentField(
   }, "Đã lưu.");
 }
 
+const feeCellSchema = z.object({
+  shipmentId: z.uuid(),
+  code: z.string().max(200),
+  typeId: z.uuid(),
+  part: z.enum(["amount", "ref"]),
+  value: z.union([z.number().min(0, "Số tiền không được âm"), z.string().trim().max(100, "Số hóa đơn tối đa 100 ký tự")]).nullable(),
+});
+
+/** Ghi phí hạ / nâng / cược hoặc số hóa đơn của phí từ bảng Quản lý chuyến (dùng chung cách ghi với Nhập doanh thu và chi phí) */
+export async function saveShipmentFeeCell(input: z.input<typeof feeCellSchema>): Promise<ActionResult<ShipmentListRow>> {
+  return runAction(async () => {
+    await requirePermission("shipments.update", "dispatch.update");
+    const p = feeCellSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ.");
+    const d = p.data;
+    const res = await saveRevenueCost([{ shipmentId: d.shipmentId, code: d.code, field: d.part === "ref" ? `feeref:${d.typeId}` : `fee:${d.typeId}`, value: d.value }], { rows: true });
+    if (!res.ok) throw new ActionError(res.error);
+    const bad = res.data?.results.find((x) => !x.ok);
+    if (bad) throw new ActionError(bad.error ?? "Không lưu được.");
+    // Trả dòng đã tính lại (chi hộ, khách phải trả, phiên bản) để bảng cập nhật ngay
+    const supabase = await createClient();
+    const [rowRes, fees] = await Promise.all([supabase.from("shipment_list").select("*").eq("id", d.shipmentId).single(), loadFeeCells(supabase, [d.shipmentId])]);
+    if (rowRes.error) throw rowRes.error;
+    return { ...(rowRes.data as ShipmentListRow), fee_cells: fees.cells.get(d.shipmentId) };
+  }, "Đã lưu.");
+}
+
 export type FileResult = { filename: string; base64: string; count: number; truncated: boolean };
 
 const EXPORT_LIMIT = 5000;
@@ -66,6 +101,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
     const supabase = await createClient();
     const custom = await shipmentCustomFields(supabase, me.permissions);
     const f = parseShipmentFilters(sp, custom.adv);
+    if (f.q) f.qIds = await shipmentIdsByContainer(supabase, f);
     const canView3pl = me.permissions.has("carriers.view");
     if (!canView3pl) f.pl = "";
     let q = applyShipmentFilters(supabase.from("shipment_list").select("*"), f).neq("status", "cancelled");
@@ -77,7 +113,8 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       .limit(EXPORT_LIMIT + 1);
     if (error) throw error;
     const all = (data ?? []) as ShipmentListRow[];
-    const rows = all.slice(0, EXPORT_LIMIT);
+    const rows = await attachContainerNo(supabase, all.slice(0, EXPORT_LIMIT));
+    const fees = await loadFeeCells(supabase, rows.map((r) => r.id));
 
     const wb = new ExcelJS.Workbook();
     wb.creator = "GHA-TMS";
@@ -97,6 +134,8 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       { header: "Mã kế hoạch", key: "plan_code", width: 12 },
       { header: "Ngày giao dự kiến", key: "expected_delivery_at", width: 14 },
       { header: "Loại xe", key: "vehicle_type_name", width: 18 },
+      { header: "Số cont", key: "container_no", width: 15 },
+      { header: "Lệnh lấy cont", key: "container_order_no", width: 22, style: { numFmt: "@" } },
       { header: "Biển số", key: "plate_number", width: 12 },
       ...(canView3pl ? [{ header: "Nhà xe 3PL", key: "carrier_name", width: 22 }] : []),
       { header: "Tài xế", key: "driver_name", width: 22 },
@@ -109,6 +148,10 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       { header: "Hỗ trợ dầu", key: "fuel_support_amount", width: 14, style: { numFmt: money } },
       { header: "Phí vận chuyển", key: "transport_fee", width: 15, style: { numFmt: money } },
       { header: "Phí chi hộ", key: "pass_through_fee", width: 13, style: { numFmt: money } },
+      ...FEE_KINDS.flatMap((k) => [
+        { header: k.label, key: `fee_${k.kind}`, width: 13, style: { numFmt: money } },
+        { header: `Số hóa đơn ${k.short}`, key: `feeref_${k.kind}`, width: 18, style: { numFmt: "@" } },
+      ]),
       { header: "Phí tờ khai", key: "declaration_fee", width: 13, style: { numFmt: money } },
       { header: "Phí bốc xếp", key: "loading_fee", width: 13, style: { numFmt: money } },
       { header: "Doanh thu", key: "total_revenue", width: 15, style: { numFmt: money } },
@@ -123,6 +166,16 @@ export async function exportShipments(sp: Record<string, string | string[] | und
       ws.addRow({
         ...r,
         ...Object.fromEntries(custom.defs.map((d) => [`cf_${d.key}`, formatValue(d, d.type === "formula" ? computeFormula(d.formula, formulaVars("shipments", r as unknown as Record<string, unknown>, r.custom_fields)) : r.custom_fields?.[d.key])])),
+        ...Object.fromEntries(
+          FEE_KINDS.flatMap(({ kind }) => {
+            const c = fees.cells.get(r.id)?.[kind];
+            return [
+              [`fee_${kind}`, c?.amount || null],
+              [`feeref_${kind}`, c?.ref || null],
+            ];
+          }),
+        ),
+        route_label: statementRouteLabel(r),
         pickup_at: formatDate(r.pickup_at),
         expected_delivery_at: r.expected_delivery_at ? formatDate(r.expected_delivery_at) : "",
         quantity: Number(r.quantity),
