@@ -6,7 +6,8 @@ import { Loader2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
-import { DELIVERY_PREFER, ReferenceSelect } from "@/components/entities/reference-select";
+import { DeliveryPointFields } from "@/components/entities/delivery-point-fields";
+import { ReferenceSelect } from "@/components/entities/reference-select";
 import { updateShipmentCore } from "../actions";
 import { parseNumberVN } from "@/lib/entities/record";
 import type { ShipmentListRow } from "@/lib/shipments";
@@ -94,18 +95,16 @@ export function EditShipmentDialog({ s, compact }: { s: ShipmentListRow; compact
               <Label htmlFor="es-pickup">Điểm nhận *</Label>
               <ReferenceSelect id="es-pickup" refKey="locations" value={v.pickup.id} initialLabel={v.pickup.label} onChange={(id, label) => set({ pickup: { id, label } })} />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="es-delivery">Điểm giao *</Label>
-              <ReferenceSelect
-                id="es-delivery"
-                refKey="locations"
-                value={v.delivery.id}
-                initialLabel={v.delivery.label}
-                onChange={(id, label) => set({ delivery: { id, label } })}
-                prefer={s.customer_id ? { ...DELIVERY_PREFER, value: s.customer_id } : undefined}
-                quickDefaults={s.customer_id ? { customer_id: s.customer_id } : undefined}
-              />
-            </div>
+            <DeliveryPointFields
+              idPrefix="es-delivery"
+              customerId={s.customer_id ?? ""}
+              value={v.delivery.id}
+              initialLabel={v.delivery.label}
+              onChange={(id, label) => set({ delivery: { id, label } })}
+              label={<Label htmlFor="es-delivery">Điểm giao *</Label>}
+              codeClassName="space-y-1.5"
+              className="space-y-1.5"
+            />
             <div className="space-y-1.5">
               <Label htmlFor="es-vtype">Loại xe</Label>
               <ReferenceSelect id="es-vtype" refKey="vehicle_types" value={v.vtype.id} initialLabel={v.vtype.label} onChange={(id, label) => set({ vtype: { id, label } })} />

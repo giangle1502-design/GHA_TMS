@@ -42,6 +42,7 @@ export function ReferenceSelect({
   where,
   quickDefaults,
   prefer,
+  placeholder,
 }: {
   id?: string;
   refKey: string;
@@ -57,6 +58,8 @@ export function ReferenceSelect({
   quickDefaults?: Record<string, unknown>;
   /** Đưa các dòng có cột = giá trị lên đầu danh sách (VD điểm giao của khách hàng đang chọn) */
   prefer?: { col: string; value: string; label: string; otherLabel: string };
+  /** Chữ hiện khi chưa chọn */
+  placeholder?: string;
 }) {
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
@@ -107,6 +110,8 @@ export function ReferenceSelect({
     labelFor.current = o?.value ?? "";
     onChange(o?.value ?? "", o?.label ?? "");
     setOpen(false);
+    // Mở lại ô thì hiện đủ danh sách, không giữ chữ vừa tìm
+    setQ("");
   }
 
   const canQuick = allowQuickCreate && entity?.quickFields && meta?.access.create;
@@ -145,7 +150,7 @@ export function ReferenceSelect({
           >
             {/* Tên dài (VD tên công ty + địa chỉ) xuống tối đa 2 dòng; rê chuột xem đủ */}
             <span className="line-clamp-2 min-w-0 break-words leading-snug" title={value && label ? label : undefined}>
-              {value ? label || "Đang tải…" : `Chọn ${entity?.singular ?? ""}`}
+              {value ? label || "Đang tải…" : (placeholder ?? `Chọn ${entity?.singular ?? ""}`)}
             </span>
             <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
           </button>
@@ -184,6 +189,7 @@ export function ReferenceSelect({
                   className="flex min-w-0 flex-1 items-start gap-2 rounded px-2 py-1.5 text-left"
                 >
                   <Check className={cn("mt-0.5 size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
+                  {o.code ? <span className="shrink-0 rounded border border-primary/40 bg-primary/5 px-1.5 text-xs font-semibold text-primary">{o.code}</span> : null}
                   <OptionLabel label={o.label} />
                 </button>
                 {itemActs.itemButtons(o)}

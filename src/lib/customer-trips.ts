@@ -27,6 +27,8 @@ export type CustomerTripDbRow = {
   delivered_at: string | null;
   pickup_name: string | null;
   delivery_name: string | null;
+  /** Mã giao hàng (SQL 9071) */
+  delivery_code?: string | null;
   empty_return_name: string | null;
   vehicle_type_name: string | null;
   plate_number: string | null;

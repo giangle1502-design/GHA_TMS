@@ -8,7 +8,7 @@ import { ReturnLink } from "@/components/layout/return-link";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { clearLoadGroup, setLoadGroup } from "@/app/(app)/dieu-phoi/load-group-actions";
 import { formatVND } from "@/lib/format";
-import { rowMembers, type GroupedShipmentRow } from "@/lib/load-group";
+import { rowMembers, rowRouteLabel, type GroupedShipmentRow } from "@/lib/load-group";
 import type { ShipmentListRow } from "@/lib/shipments";
 
 /** Mã chuyến của dòng gộp: từng mã một link, kèm nhãn "Ghép N đơn" */
@@ -126,7 +126,7 @@ export function LoadGroupButton({ r, candidates, editable }: { r: GroupedShipmen
                   <span className="min-w-0">
                     <b>{c.shipment_code}</b> · {c.order_code}
                     <span className="block truncate text-xs text-muted-foreground">
-                      {[c.pickup_name, c.delivery_name].filter(Boolean).join(" → ")} · {formatVND(c.transport_fee ?? c.total_revenue)}
+                      {rowRouteLabel(c)} · {formatVND(c.transport_fee ?? c.total_revenue)}
                     </span>
                   </span>
                 </label>

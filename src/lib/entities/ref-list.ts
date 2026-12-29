@@ -3,7 +3,7 @@ import type { EntityDef } from "./types";
 import { rowLabel } from "./record";
 
 /** Một dòng trong ô chọn. group: nhóm hiển thị (VD "Điểm giao của khách" đứng đầu) */
-export type RefOption = { value: string; label: string; group?: string };
+export type RefOption = { value: string; label: string; group?: string; /** Mã giao hàng của điểm giao (GHA 9070) */ code?: string };
 /** Đưa các dòng có cột = giá trị lên đầu danh sách, gắn nhãn nhóm */
 export type RefPrefer = { col: string; value: string; label: string; otherLabel: string };
 
@@ -40,7 +40,7 @@ export function preferColOf(entity: EntityDef): string | null {
 /** Các cột tải về cho danh sách, theo đúng thứ tự trong mỗi dòng */
 export function refListColumns(entity: EntityDef): string[] {
   const p = preferColOf(entity);
-  return [...new Set(["id", ...entity.labelCols, ...entity.search, ...(p ? [p] : [])])];
+  return [...new Set(["id", ...entity.labelCols, ...entity.search, ...(p ? [p] : []), ...(entity.optionalSearch ?? [])])];
 }
 
 export type RefList = { version: string; rows: (string | null)[][] };
@@ -55,7 +55,7 @@ const norm = (s: string) => s.normalize("NFC").toLowerCase();
 /** Tìm trong danh sách đã tải: cùng quy tắc với searchReferences ở máy chủ (chứa từ khóa ở một trong các cột tìm kiếm, tối đa 30 dòng) */
 export function filterRefList(entity: EntityDef, list: RefList, term: string, prefer?: RefPrefer): RefOption[] {
   const cols = refListColumns(entity);
-  const searchIdx = (entity.search.length ? entity.search : entity.labelCols).map((c) => cols.indexOf(c));
+  const searchIdx = [...(entity.search.length ? entity.search : entity.labelCols), ...(entity.optionalSearch ?? [])].map((c) => cols.indexOf(c));
   const t = norm(sanitizeSearch(term));
   const preferIdx = prefer?.value && prefer.col === preferColOf(entity) ? cols.indexOf(prefer.col) : -1;
   const main: (string | null)[][] = [];
@@ -66,10 +66,12 @@ export function filterRefList(entity: EntityDef, list: RefList, term: string, pr
     if (main.length < 30) main.push(r);
     else if (preferIdx < 0) break;
   }
+  const codeIdx = cols.indexOf("delivery_code");
   const opt = (r: (string | null)[], group?: string): RefOption => ({
     value: r[0]!,
     label: rowLabel(entity, Object.fromEntries(cols.map((c, i) => [c, r[i]]))),
     ...(group ? { group } : {}),
+    ...(codeIdx > 0 && entity.optionalSearch && r[codeIdx] ? { code: r[codeIdx]! } : {}),
   });
   const ids = new Set(pref.map((r) => r[0]));
   return [...pref.map((r) => opt(r, prefer!.label)), ...main.filter((r) => !ids.has(r[0])).map((r) => opt(r, pref.length ? prefer!.otherLabel : undefined))];

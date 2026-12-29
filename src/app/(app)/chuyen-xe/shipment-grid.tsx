@@ -49,7 +49,7 @@ import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-but
 import { isGhaYard } from "@/lib/delivery-note";
 import { PricePickButton, QuickFreightButton } from "@/components/dispatch/quick-freight-dialog";
 import { GroupCodes, LoadGroupButton, PerTrip } from "@/components/dispatch/load-group-button";
-import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowMembers, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowMembers, rowRouteLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type Col = {
   key: string;
@@ -118,7 +118,7 @@ const COLS: Col[] = [
   { key: "customer_name", label: "Khách hàng", width: 180, defaultHidden: true, render: (r) => r.customer_name },
   { key: "pickup_name", label: "Điểm nhận", width: 170, render: (r) => r.pickup_name },
   { key: "delivery_name", label: "Điểm giao", width: 170, render: (r) => r.delivery_name },
-  { key: "route_label", label: "Tuyến đường", width: 240, render: (r) => r.route_label ?? `${r.pickup_name ?? ""} → ${r.delivery_name ?? ""}` },
+  { key: "route_label", label: "Tuyến đường", width: 240, render: (r) => rowRouteLabel(r) },
   { key: "empty_return_name", label: "Điểm hạ rỗng", width: 160, render: (r) => r.empty_return_name },
   {
     key: "offroute_return_name",
@@ -271,7 +271,7 @@ function withFeeColumns(order: string[]): string[] {
 
 /** Tuyến đường kèm dòng "Hạ hàng: ..." khi có trường bổ sung "Điểm hạ hàng" */
 function routeWithDropOff(r: ShipmentListRow, d: FieldDef) {
-  const route = r.route_label ?? `${r.pickup_name ?? ""} → ${r.delivery_name ?? ""}`;
+  const route = rowRouteLabel(r);
   const v = formatValue(d, r.custom_fields?.[d.key]);
   if (!v) return route;
   return (

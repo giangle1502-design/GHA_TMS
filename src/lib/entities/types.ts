@@ -95,6 +95,10 @@ export type EntityDef = {
   /** Các cột tìm kiếm bằng ô tìm nhanh */
   search: string[];
   defaultSort: { key: string; desc?: boolean };
+  /** Cột tìm kiếm mới thêm bằng SQL nâng cấp: CSDL chưa có cột thì bỏ qua, danh mục vẫn chạy như cũ */
+  optionalSearch?: string[];
+  /** Nút Xóa chỉ bỏ trống cột này, giữ nguyên bản ghi (VD xóa Mã giao hàng nhưng điểm giao vẫn còn) */
+  clearOnDelete?: { col: string; note: string };
   /** Các cột tạo nhãn khi được tham chiếu */
   labelCols: string[];
   /** Tự ghép tên từ hai ô tham chiếu (VD tên tuyến = Điểm nhận → Điểm giao); vẫn sửa được */

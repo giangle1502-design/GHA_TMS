@@ -48,6 +48,7 @@ type ShipRow = {
   expected_delivery_at: string | null;
   pickup_name: string | null;
   delivery_name: string | null;
+  route_label: string | null;
   empty_return_name: string | null;
   plate_number: string | null;
   driver_name: string | null;
@@ -101,7 +102,7 @@ export async function loadGoodsReport(supabase: Supabase, tu: string, den: strin
     const { data, error } = await supabase
       .from("shipment_list")
       .select(
-        "id, shipment_code, order_id, order_code, customer_code, customer_name, pickup_at, expected_delivery_at, pickup_name, delivery_name, empty_return_name, plate_number, driver_name, status, load_group_id",
+        "id, shipment_code, order_id, order_code, customer_code, customer_name, pickup_at, expected_delivery_at, pickup_name, delivery_name, route_label, empty_return_name, plate_number, driver_name, status, load_group_id",
       )
       .gte("pickup_at", from)
       .lt("pickup_at", to)
@@ -176,7 +177,7 @@ export async function loadGoodsReport(supabase: Supabase, tu: string, den: strin
       ref_no: refs.get(s.order_id) ?? null,
       customer_code: s.customer_code,
       customer_name: s.customer_name,
-      route_label: statementRouteLabel({ pickup_name: s.pickup_name, delivery_name: s.delivery_name, empty_return_name: s.empty_return_name }),
+      route_label: statementRouteLabel({ route_label: s.route_label, pickup_name: s.pickup_name, delivery_name: s.delivery_name, empty_return_name: s.empty_return_name }),
       pickup_name: s.pickup_name,
       delivery_name: s.delivery_name,
       empty_return_name: s.empty_return_name,

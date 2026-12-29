@@ -1,6 +1,7 @@
 import { withErrorDetail } from "@/components/layout/page-error-detail";
 import { bagCount, type BagProduct } from "@/lib/bags";
 import { isGhaYard } from "@/lib/delivery-note";
+import { deliveryWithCode } from "@/lib/freight-statement";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -506,7 +507,7 @@ async function PageInner({ params, searchParams }: PageProps) {
               <Item label="Khách hàng">{s.customer_name}</Item>
               <Item label="Tuyến">
                 <span className="flex flex-wrap items-center gap-1">
-                  {s.pickup_name} <ArrowRight className="size-3.5 text-muted-foreground" /> {s.delivery_name}
+                  {s.pickup_name} <ArrowRight className="size-3.5 text-muted-foreground" /> {deliveryWithCode(s.delivery_name, s.delivery_code)}
                 </span>
                 {snap.route_name ? (
                   <span className="text-xs text-muted-foreground">

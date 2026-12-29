@@ -116,6 +116,9 @@ describe("bảng kê: tuyến có điểm hạ rỗng và thông tin xuất hóa
   it("cont lấy từ cảng nối Điểm nhận → Điểm giao → Điểm hạ rỗng", () => {
     expect(statementRouteLabel({ route_label: "Cát Lái → VAP", empty_return_name: "Depot Phước Long" })).toBe("Cát Lái → VAP → Depot Phước Long");
     expect(statementRouteLabel({ route_label: null, pickup_name: "Kho A", delivery_name: "Kho B", empty_return_name: null })).toBe("Kho A → Kho B");
+    // Mã giao hàng (SQL 9070, 9071)
+    expect(statementRouteLabel({ route_label: null, pickup_name: "Cát Lái", delivery_name: "Kho VAP", delivery_code: "VAP-01", empty_return_name: "Depot" })).toBe("Cát Lái → Kho VAP (VAP-01) → Depot");
+    expect(statementRouteLabel({ route_label: "Cát Lái → Kho VAP (VAP-01)", delivery_code: "VAP-01", empty_return_name: "Depot" })).toBe("Cát Lái → Kho VAP (VAP-01) → Depot");
   });
   it("thông tin xuất hóa đơn giống app QLVT", () => {
     expect(invoiceText("Cảng Cát Lái", "KCN Bàu Bàng")).toBe("Cước vận chuyển hạt nhựa từ Cảng Cát Lái đến KCN Bàu Bàng");
