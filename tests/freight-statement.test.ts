@@ -127,12 +127,13 @@ describe("bảng kê: tuyến có điểm hạ rỗng và thông tin xuất hóa
   });
   it("mẫu cũ tự thêm 2 cột mới sau Tuyến đường, mẫu mới giữ nguyên", () => {
     const old = parseStatementConfig({ columns: ["stt", "route_label", "plate_number"] }, BASE_STATEMENT_COLUMNS);
-    expect(old.columns).toEqual(["stt", "container_no", "route_label", "empty_return_name", "invoice_info", "plate_number", "trip_count", "goods_tons", "goods_detail"]);
+    expect(old.columns).toEqual(["stt", "container_no", "route_label", "empty_return_name", "invoice_info", "plate_number", "trip_count", "goods_tons", "goods_detail", "invoice_refs"]);
+    // Bản 6 (LE 14/12): mẫu cũ hơn đều được thêm cột Số hóa đơn (invoice_refs)
     // Bản 3: SL tính cước đổi thành SL chuyến + Số lượng vận chuyển, thêm Số cont sau Ngày
     const v2 = parseStatementConfig({ columns: ["stt", "pickup_at", "route_label", "quantity", "amount_due"], v: 2 }, BASE_STATEMENT_COLUMNS);
-    expect(v2.columns).toEqual(["stt", "pickup_at", "container_no", "route_label", "trip_count", "goods_tons", "goods_detail", "amount_due"]);
+    expect(v2.columns).toEqual(["stt", "pickup_at", "container_no", "route_label", "trip_count", "goods_tons", "goods_detail", "amount_due", "invoice_refs"]);
     const kept = parseStatementConfig({ columns: ["stt", "route_label"], v: 3 }, BASE_STATEMENT_COLUMNS);
-    expect(kept.columns).toEqual(["stt", "route_label"]);
+    expect(kept.columns).toEqual(["stt", "route_label", "invoice_refs"]);
     expect(defaultStatementConfig(BASE_STATEMENT_COLUMNS).columns).toContain("invoice_info");
   });
 });
