@@ -18,6 +18,7 @@ import {
   isSummed,
   monthRange,
   resolveColumns,
+  statementCustomerIds,
   paymentSummary,
   statementHeading,
   statementTotals,
@@ -33,6 +34,7 @@ import {
 import type { StatementData } from "@/lib/freight-statement-data";
 import { deleteStatementTemplate, exportStatementExcel, saveStatementTemplate } from "./actions";
 import { exportCarrierStatementExcel } from "../../thue-ngoai/bang-ke/actions";
+import { CustomerMultiSelect } from "./customer-multi-select";
 import { InvoiceInfoWarning } from "./invoice-info-warning";
 
 export type StatementTemplate = { id: string; name: string; shared: boolean; config: StatementConfig };
@@ -92,6 +94,13 @@ export function StatementBuilder({
   const carrier = variant === "carrier";
   /** Đối tác của bảng kê: khách hàng, hoặc nhà xe 3PL */
   const partyId = (carrier ? filters.nx : filters.kh) ?? "";
+  /** Các khách đang chọn (nhân viên GHA chọn nhiều khách cùng chủ để gửi kiểm tra) */
+  const pickedIds = carrier ? [] : statementCustomerIds(filters.kh);
+  const picked = customers.filter((c) => pickedIds.includes(c.id));
+  /** Bảng kê gộp nhiều công ty */
+  const combined = !carrier && data.customer?.id === STATEMENT_ALL_CUSTOMERS;
+  /** LE 29/12: bảng kê gộp chỉ để khách kiểm tra, in / ký nhận thì chọn riêng từng khách */
+  const printOne = combined && !readOnly;
   const defaultConfig = (catalog: StatementData["catalog"]) =>
     carrier ? defaultCarrierStatementConfig(catalog) : defaultStatementConfig(catalog, feeKeysWithData(catalog, data.rows));
 
@@ -103,6 +112,7 @@ export function StatementBuilder({
   const templateFor = (kh: string) =>
     templates.find((t) => t.config.customerId && t.config.customerId === kh) ??
     (kh === STATEMENT_ALL_CUSTOMERS ? templates.find((t) => t.config.customerId && customers.some((c) => c.id === t.config.customerId)) : undefined) ??
+    (kh.includes(",") ? templates.find((t) => t.config.customerId && kh.split(",").includes(t.config.customerId)) : undefined) ??
     generalTemplate();
   const pickTemplate = (kh: string, wanted?: string) => templates.find((t) => t.id === wanted) ?? templateFor(kh) ?? null;
   const first = pickTemplate(partyId, initialTemplateId);
@@ -139,12 +149,12 @@ export function StatementBuilder({
   };
   // Bảng kê gộp nhiều công ty: luôn có cột Khách hàng ngay sau cột Ngày
   const shownConfig = useMemo<StatementConfig>(() => {
-    if (carrier || filters.kh !== STATEMENT_ALL_CUSTOMERS || config.columns.includes("customer_code")) return config;
+    if (!combined || config.columns.includes("customer_code")) return config;
     const at = config.columns.indexOf("pickup_at");
     const columns = [...config.columns];
     columns.splice(at >= 0 ? at + 1 : Math.min(1, columns.length), 0, "customer_code");
     return { ...config, columns };
-  }, [config, filters.kh, carrier]);
+  }, [config, combined]);
   const cols = useMemo(() => resolveColumns(data.catalog, shownConfig), [data.catalog, shownConfig]);
   const term = norm(q.trim());
   const shownRows = useMemo(() => {
@@ -212,6 +222,7 @@ export function StatementBuilder({
 
   function printPdf() {
     if (!customer) return void toast.error(carrier ? "Chọn nhà xe 3PL trước." : "Chọn khách hàng trước.");
+    if (printOne) return void toast.error("Đang chọn nhiều khách hàng. Bấm In riêng từng khách để in bảng kê.");
     warnInvoiceInfo();
     // Tên tệp PDF gợi ý khi chọn "Lưu dưới dạng PDF" lấy từ tiêu đề trang
     const old = document.title;
@@ -272,7 +283,7 @@ export function StatementBuilder({
                 ? "Chọn nhà xe 3PL và khoảng ngày (theo ngày nhận hàng), tick các chuyến cần đối chiếu: số tiền các dòng đã tick được cộng dồn ở dòng TỔNG CỘNG. Bấm In / Lưu PDF hoặc Xuất Excel để in bảng kê các dòng đã tick gửi nhà xe ký xác nhận."
                 : readOnly
                   ? "Chọn công ty (hoặc Tất cả) và khoảng ngày theo ngày nhận hàng, rồi bấm Xuất Excel hoặc In / Lưu PDF."
-                  : "Chọn khách hàng và khoảng ngày (theo ngày nhận hàng), chọn mẫu cột phù hợp rồi xuất Excel hoặc In / Lưu PDF để khách ký nhận."}
+                  : "Chọn một hoặc nhiều khách hàng và khoảng ngày (theo ngày nhận hàng). Nhiều khách cùng chủ: xuất Excel gộp gửi khách kiểm tra. In / Lưu PDF để ký nhận: chọn riêng từng khách."}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -281,7 +292,11 @@ export function StatementBuilder({
                 {busy ? <Loader2 className="animate-spin" /> : <Download />} Xuất Excel
               </Button>
             ) : null}
-            <Button onClick={printPdf} disabled={!customer || !included.length} title="Mở hộp In của trình duyệt: chọn máy in, hoặc chọn Lưu dưới dạng PDF">
+            <Button
+              onClick={printPdf}
+              disabled={!customer || !included.length || printOne}
+              title={printOne ? "Đang chọn nhiều khách hàng: chọn riêng từng khách để in" : "Mở hộp In của trình duyệt: chọn máy in, hoặc chọn Lưu dưới dạng PDF"}
+            >
               <Printer /> In / Lưu PDF
             </Button>
           </div>
@@ -324,8 +339,8 @@ export function StatementBuilder({
           ) : (
           <div>
             <Label className="mb-1 block text-xs">Khách hàng</Label>
+            {readOnly ? (
             <NativeSelect value={filters.kh} onChange={(e) => go({ kh: e.target.value })}>
-              {readOnly ? null : <option value="">— Chọn khách hàng —</option>}
               {allowAll ? <option value={STATEMENT_ALL_CUSTOMERS}>Tất cả ({customers.map((c) => c.code).join(", ")})</option> : null}
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -333,6 +348,9 @@ export function StatementBuilder({
                 </option>
               ))}
             </NativeSelect>
+            ) : (
+              <CustomerMultiSelect customers={customers} value={pickedIds} onApply={(ids) => go({ kh: ids.join(",") })} />
+            )}
           </div>
           )}
           <div>
@@ -424,6 +442,18 @@ export function StatementBuilder({
           />
         ) : null}
 
+        {printOne ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm">
+            <span>
+              Bảng kê gộp <b>{picked.length} khách hàng</b> để gửi khách kiểm tra (Xuất Excel). Mở bảng kê riêng để in:
+            </span>
+            {picked.map((c) => (
+              <Button key={c.id} variant="outline" size="sm" title={`Mở bảng kê riêng của ${c.name}`} onClick={() => go({ kh: c.id })}>
+                <Printer /> {c.code}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {customer ? (
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <div className="relative w-full max-w-xs">
@@ -922,7 +952,7 @@ function SavePanel({
         <input type="checkbox" checked={shared} disabled={!canShare} onChange={(e) => setShared(e.target.checked)} />
         Dùng chung cho mọi người
       </label>
-      {customer ? (
+      {customer && customer.id !== STATEMENT_ALL_CUSTOMERS ? (
         <label className="flex items-center gap-2 pb-2 text-sm">
           <input type="checkbox" checked={forCustomer} onChange={(e) => setForCustomer(e.target.checked)} />
           Tự chọn mẫu này khi lập bảng kê cho {customer.code}

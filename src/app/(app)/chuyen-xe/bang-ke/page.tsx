@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import { requirePagePermission } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
-import { isUuid } from "@/lib/entities/record";
 import { todayVN } from "@/lib/format";
 import { isStatementPortal, loadStatement, loadStatementCustomers, STATEMENT_MAX_ROWS } from "@/lib/freight-statement-data";
-import { STATEMENT_ALL_CUSTOMERS, STATEMENT_STATUS_OPTIONS, STATEMENT_TABLE_KEY, monthRange, parseStatementConfig, type StatementStatusFilter } from "@/lib/freight-statement";
+import { STATEMENT_ALL_CUSTOMERS, STATEMENT_STATUS_OPTIONS, STATEMENT_TABLE_KEY, monthRange, parseStatementConfig, statementCustomerIds, type StatementStatusFilter } from "@/lib/freight-statement";
 import { CompactDensity } from "@/components/layout/compact-density";
 import { StatementBuilder, type StatementTemplate } from "./statement-builder";
 
@@ -26,7 +25,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const customers = await loadStatementCustomers(supabase, me.permissions);
   // Tài khoản khách gắn nhiều công ty: chọn được "Tất cả" (mặc định) hoặc từng công ty
   const allowAll = portal && customers.length > 1;
-  let kh = isUuid(one(sp.kh)) || (allowAll && one(sp.kh) === STATEMENT_ALL_CUSTOMERS) ? one(sp.kh) : "";
+  // Nhân viên GHA chọn được nhiều khách cùng chủ: kh = các id cách nhau dấu phẩy
+  let kh = allowAll && one(sp.kh) === STATEMENT_ALL_CUSTOMERS ? STATEMENT_ALL_CUSTOMERS : statementCustomerIds(one(sp.kh)).join(",");
   if (!kh && portal && customers.length) kh = allowAll ? STATEMENT_ALL_CUSTOMERS : customers[0].id;
   const tt = (STATEMENT_STATUS_OPTIONS.some((o) => o.value === one(sp.tt)) ? one(sp.tt) : "giao") as StatementStatusFilter;
 

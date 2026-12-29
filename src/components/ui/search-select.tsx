@@ -10,7 +10,7 @@ const SEARCH_FROM = 8;
 type Opt = { value: string; label: string; group: string; disabled: boolean };
 
 /** Bỏ dấu, viết thường để tìm "ha noi" ra "Hà Nội" */
-function norm(s: string) {
+export function norm(s: string) {
   return s
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
