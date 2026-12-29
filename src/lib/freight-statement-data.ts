@@ -10,6 +10,7 @@ import {
   CARRIER_BASE_COLUMNS,
   STATEMENT_ALL_CUSTOMERS,
   STATEMENT_STATUS_OPTIONS,
+  statementCustomerIds,
   feeInvoiceText,
   freightReason,
   invoiceText,
@@ -25,7 +26,7 @@ import {
 /** Số chuyến tối đa của một bảng kê */
 export const STATEMENT_MAX_ROWS = 2000;
 
-/** kh: id khách hàng, hoặc "all" = mọi khách hàng được gán (chỉ tài khoản khách) */
+/** kh: id khách hàng (nhiều khách thì cách nhau dấu phẩy, xem statementCustomerIds), hoặc "all" = mọi khách hàng được gán (chỉ tài khoản khách) */
 export type StatementParams = { kh: string; tu: string; den: string; tt: StatementStatusFilter };
 
 /**
@@ -50,7 +51,7 @@ export async function loadStatementCustomers(supabase: SupabaseClient, perms: Se
   return (data ?? []) as StatementCustomer[];
 }
 
-/** Đầu bảng kê khi chọn "Tất cả": gộp tên và MST các công ty */
+/** Đầu bảng kê khi chọn "Tất cả" hoặc nhiều khách: gộp tên và MST các công ty */
 function combinedCustomer(list: StatementCustomer[]): StatementCustomer {
   return {
     id: STATEMENT_ALL_CUSTOMERS,
@@ -105,11 +106,12 @@ export async function loadStatement(supabase: SupabaseClient, perms: Set<string>
     const custRes = await supabase
       .from(portal ? "statement_customers" : "customers")
       .select("id, code, name, tax_code, billing_address")
-      .eq("id", p.kh)
-      .maybeSingle();
+      .in("id", statementCustomerIds(p.kh))
+      .order("name");
     if (custRes.error) throw custRes.error;
-    customer = (custRes.data as StatementCustomer | null) ?? null;
-    customerIds = customer ? [customer.id] : [];
+    const list = (custRes.data ?? []) as StatementCustomer[];
+    customer = list.length > 1 ? combinedCustomer(list) : (list[0] ?? null);
+    customerIds = list.map((c) => c.id);
   }
   if (!customer) {
     const { columns } = await dispatchExtraColumns(supabase, perms, []);

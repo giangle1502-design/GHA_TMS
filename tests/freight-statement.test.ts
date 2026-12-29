@@ -11,6 +11,7 @@ import {
   parseStatementConfig,
   statementRouteLabel,
   resolveColumns,
+  statementCustomerIds,
   statementHeading,
   statementTotals,
   vndInWords,
@@ -185,5 +186,16 @@ describe("bảng kê: căn lề, ghi chú nội bộ, xe ghép", () => {
     expect(out[0].cells.trip_count).toBe(1);
     expect(out[0].cells.goods_tons).toBe(15500);
     expect(out[0].cells.goods_detail).toBe("Số lượng tổng: 15,500 KG\n37MK10: 5,500 KG\nHHM5502: 10,000 KG");
+  });
+});
+
+describe("chọn nhiều khách hàng trên bảng kê", () => {
+  const a = "11111111-1111-4111-8111-111111111111";
+  const b = "22222222-2222-4222-8222-222222222222";
+  it("đọc các id cách nhau dấu phẩy, bỏ trùng và giá trị hỏng", () => {
+    expect(statementCustomerIds(`${a},${b}`)).toEqual([a, b]);
+    expect(statementCustomerIds(`${a}, ${a},x`)).toEqual([a]);
+    expect(statementCustomerIds("all")).toEqual([]);
+    expect(statementCustomerIds("")).toEqual([]);
   });
 });

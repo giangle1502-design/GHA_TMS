@@ -34,6 +34,18 @@ export const COMPANY_DEFAULT = {
 /** Giá trị ô Khách hàng: "Tất cả khách hàng được gán" (chỉ tài khoản khách gắn nhiều công ty) */
 export const STATEMENT_ALL_CUSTOMERS = "all";
 
+/** Số khách hàng tối đa gộp trong một bảng kê */
+export const STATEMENT_MAX_CUSTOMERS = 50;
+const CUSTOMER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Ô Khách hàng chọn được nhiều khách cùng chủ (LE 29/12): kh = các id cách nhau dấu phẩy.
+ * Trả về các id hợp lệ, không trùng; "all" hoặc trống thì trả về rỗng.
+ */
+export function statementCustomerIds(kh: string): string[] {
+  return [...new Set(kh.split(",").map((x) => x.trim()).filter((x) => CUSTOMER_ID_RE.test(x)))].slice(0, STATEMENT_MAX_CUSTOMERS);
+}
+
 /** Mẫu bảng kê lưu trong table_view_preferences với table_key này (không cần nâng cấp CSDL) */
 export const STATEMENT_TABLE_KEY = "freight_statement";
 
@@ -506,7 +518,7 @@ export function monthRange(ymd: string, shift = 0): { tu: string; den: string } 
 export function statementFileName(customerCode: string, tu: string, den: string) {
   const m1 = `${tu.slice(5, 7)}-${tu.slice(0, 4)}`;
   const m2 = `${den.slice(5, 7)}-${den.slice(0, 4)}`;
-  const code = customerCode.replace(/[^\p{L}\p{N}_-]/gu, "") || "KH";
+  const code = customerCode.replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 80) || "KH";
   return `Bang-ke-cuoc_${code}_${m1 === m2 ? m1 : `${tu}_${den}`}`;
 }
 

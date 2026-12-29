@@ -12,6 +12,7 @@ import {
   STATEMENT_TABLE_KEY,
   resolveColumns,
   statementConfigSchema,
+  statementCustomerIds,
   statementFileName,
   type StatementVariant,
 } from "@/lib/freight-statement";
@@ -20,7 +21,8 @@ import { buildStatementWorkbook } from "@/lib/freight-statement-excel";
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 const exportSchema = z.object({
-  kh: z.union([z.string().uuid({ message: "Chọn khách hàng." }), z.literal(STATEMENT_ALL_CUSTOMERS)]),
+  /** Một hoặc nhiều id khách hàng cách nhau dấu phẩy, hoặc "all" (tài khoản khách) */
+  kh: z.string().max(4000).refine((v) => v === STATEMENT_ALL_CUSTOMERS || statementCustomerIds(v).length > 0, { message: "Chọn khách hàng." }),
   tu: z.string().regex(YMD),
   den: z.string().regex(YMD),
   tt: z.enum(STATEMENT_STATUS_OPTIONS.map((o) => o.value) as [string, ...string[]]),
