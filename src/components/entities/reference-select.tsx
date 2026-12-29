@@ -43,6 +43,7 @@ export function ReferenceSelect({
   quickDefaults,
   prefer,
   placeholder,
+  firstOption,
 }: {
   id?: string;
   refKey: string;
@@ -60,6 +61,8 @@ export function ReferenceSelect({
   prefer?: { col: string; value: string; label: string; otherLabel: string };
   /** Chữ hiện khi chưa chọn */
   placeholder?: string;
+  /** Lựa chọn cố định đứng đầu danh sách, không sửa / xóa tại đây (VD "Tại địa điểm") */
+  firstOption?: RefOption;
 }) {
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
@@ -150,7 +153,7 @@ export function ReferenceSelect({
           >
             {/* Tên dài (VD tên công ty + địa chỉ) xuống tối đa 2 dòng; rê chuột xem đủ */}
             <span className="line-clamp-2 min-w-0 break-words leading-snug" title={value && label ? label : undefined}>
-              {value ? label || "Đang tải…" : (placeholder ?? `Chọn ${entity?.singular ?? ""}`)}
+              {value ? (value === firstOption?.value ? firstOption.label : label) || "Đang tải…" : (placeholder ?? `Chọn ${entity?.singular ?? ""}`)}
             </span>
             <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
           </button>
@@ -168,13 +171,27 @@ export function ReferenceSelect({
                 <Loader2 className="size-4 animate-spin" /> Đang tìm…
               </li>
             ) : null}
+            {firstOption ? (
+              <li>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={value === firstOption.value}
+                  onClick={() => pick(firstOption)}
+                  className={cn("flex w-full items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-accent", value === firstOption.value && "bg-accent/60")}
+                >
+                  <Check className={cn("mt-0.5 size-4 shrink-0", value === firstOption.value ? "opacity-100" : "opacity-0")} />
+                  <OptionLabel label={firstOption.label} />
+                </button>
+              </li>
+            ) : null}
             {!loading && options.length === 0 ? (
               <li className="px-2 py-2 text-muted-foreground">
                 {q.trim() ? `Chưa có “${q.trim()}”.` : "Danh sách đang trống."}
                 {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : allowQuickCreate && entity?.quickFields ? " Bạn chưa có quyền thêm mới, nhờ quản trị viên tạo trong danh mục." : ""}
               </li>
             ) : null}
-            {options.map((o, i) => (
+            {options.filter((o) => o.value !== firstOption?.value).map((o, i) => (
               <li key={o.value}>
                 {o.group && o.group !== options[i - 1]?.group ? (
                   <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
@@ -213,7 +230,7 @@ export function ReferenceSelect({
           ) : null}
         </PopoverContent>
       </Popover>
-      {value && !disabled && itemActs.canEdit ? (
+      {value && !disabled && itemActs.canEdit && value !== firstOption?.value ? (
         <button
           type="button"
           onClick={() => itemActs.openEdit({ value, label })}

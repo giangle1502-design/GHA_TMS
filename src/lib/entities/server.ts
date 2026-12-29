@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ENTITIES } from "./definitions";
 import { applyConditions, parseConditions } from "@/lib/advanced-filter";
 import { addDaysYMD, startOfDayVN } from "@/lib/format";
-import { advancedFields, effectiveFields, flattenRow, layoutRow, rowLabel } from "./record";
+import { isUuid, advancedFields, effectiveFields, flattenRow, layoutRow, rowLabel } from "./record";
 import { sanitizeSearch } from "./ref-list";
 import { missingColumn } from "@/lib/supabase/missing-column";
 import type { CustomFieldRow, EntityDef, FieldDef, SystemFieldSettings, TableViewConfig } from "./types";
@@ -25,6 +25,8 @@ export type ListParams = {
   /** Từ ngày / Đến ngày (YYYY-MM-DD) cho thực thể có dateRange */
   from?: string;
   to?: string;
+  /** Địa điểm đang có mã giao hàng (máy chủ tự điền cho danh sách có siteRows) */
+  siteIds?: string[];
 };
 
 export type RefLabels = Record<string, Record<string, string>>;
@@ -95,7 +97,16 @@ function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params:
   let q = query;
   for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
   for (const [k, v] of Object.entries(entity.listExclude ?? {})) q = q.neq(k, v);
-  if (entity.listNotNull) q = q.not(entity.listNotNull, "is", null);
+  const site = entity.siteRows;
+  if (site) {
+    // Chọn một địa điểm: dòng của chính địa điểm + các mã của nó. Không chọn: địa điểm có khách hàng (trừ depot) + mọi mã
+    const place = params.filters?.[site.key];
+    if (place && isUuid(place)) q = q.or(`${site.key}.eq.${place},id.eq.${place}`);
+    else {
+      const withCodes = (params.siteIds ?? []).filter(isUuid);
+      q = q.or(`${site.key}.not.is.null,and(customer_id.not.is.null,is_depot.is.false)${withCodes.length ? `,id.in.(${withCodes.join(",")})` : ""}`);
+    }
+  } else if (entity.listNotNull) q = q.not(entity.listNotNull, "is", null);
   if (entity.parentKey && params.parentId) q = q.eq(entity.parentKey, params.parentId);
   const term = params.q ? sanitizeSearch(params.q) : "";
   if (term) {
@@ -104,7 +115,7 @@ function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params:
   }
   for (const [key, value] of Object.entries(params.filters ?? {})) {
     const f = fields.find((x) => x.key === key && x.filter);
-    if (!f || value === "") continue;
+    if (!f || value === "" || key === entity.siteRows?.key) continue;
     if (f.type === "boolean") q = q.eq(columnRef(f), f.custom ? value : value === "true");
     else q = q.eq(columnRef(f), value);
   }
@@ -147,12 +158,14 @@ export async function listRows(
   const fields = effectiveFields(entity, customRows);
   const size = opts.limit ?? (PAGE_SIZES.includes(params.size as 20) ? params.size! : 20);
   const page = Math.max(1, params.page ?? 1);
+  if (entity.siteRows) params = { ...params, siteIds: [...(await subCounts(supabase, entity.table, entity.siteRows.key)).keys()].slice(0, 200) };
   let query = supabase.from(entity.table).select("*", { count: "exact" });
   query = applyFilters(query, entity, fields, params);
-  const sortField = fields.find((f) => f.key === params.sort && f.type !== "reference" && f.type !== "formula" && f.type !== "multiselect");
+  const sortField = fields.find((f) => f.key === params.sort && !f.computed && f.type !== "reference" && f.type !== "formula" && f.type !== "multiselect");
   const sortKey = sortField ? columnRef(sortField) : entity.defaultSort.key;
   const desc = sortField ? params.dir === "desc" : Boolean(entity.defaultSort.desc);
   query = query.order(sortKey, { ascending: !desc, nullsFirst: false });
+  if (entity.siteRows) query = query.order("is_sub_location");
   if (sortKey !== (entity.pk ?? "id")) query = query.order(entity.pk ?? "id");
   const from = opts.limit ? 0 : (page - 1) * size;
   query = query.range(from, from + size - 1);
@@ -161,8 +174,37 @@ export async function listRows(
   if (entity.optionalSearch?.some((c) => missingColumn(error, c))) return listRows(supabase, { ...entity, optionalSearch: undefined }, customRows, params, opts);
   if (error) throw error;
   const rows = ((data ?? []) as Record<string, unknown>[]).map((r) => flattenRow(fields, r));
+  const site = entity.siteRows;
+  if (site)
+    for (const r of rows) {
+      r[site.key] ??= r.id;
+      if (!r[site.code]) Object.assign(r, { [site.code]: site.label, __site: true });
+    }
+  if (entity.table === "locations" && fields.some((f) => f.key === "delivery_point_count")) {
+    const subs = await subCounts(supabase, "locations", "parent_location_id", rows.length <= 200 ? rows.map((r) => String(r.id)) : undefined);
+    // Mỗi địa điểm có sẵn một điểm giao tại chính nó; depot không giao hàng nên chỉ đếm khi có mã
+    for (const r of rows) {
+      const n = subs.get(String(r.id)) ?? 0;
+      r.delivery_point_count = r.is_depot && !n ? null : n + 1;
+    }
+  }
   const refLabels = await resolveRefLabels(supabase, fields, rows);
   return { rows, total: count ?? rows.length, page, size, refLabels, fields };
+}
+
+/** Số mã giao hàng đang dùng nằm dưới từng địa điểm (GHA 9072), không tính mã đặt ngay trên địa điểm */
+async function subCounts(supabase: SupabaseClient, table: string, key: string, ids?: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (ids && !ids.length) return out;
+  for (let p = 0; p < 10; p++) {
+    let q = supabase.from(table).select(key).eq("is_sub_location", true).eq("status", "active");
+    if (ids) q = q.in(key, ids);
+    const { data, error } = await q.order("id").range(p * 1000, p * 1000 + 999);
+    if (error) throw error;
+    for (const r of (data ?? []) as unknown as Record<string, string>[]) out.set(r[key], (out.get(r[key]) ?? 0) + 1);
+    if (!data || data.length < 1000) break;
+  }
+  return out;
 }
 
 /** Số bản ghi theo từng giá trị của trường tab trạng thái (giữ tìm kiếm và các bộ lọc khác, bỏ lọc trạng thái) */
@@ -224,13 +266,14 @@ export async function loadFilterOptions(supabase: SupabaseClient, fields: FieldD
       .map(async (f) => {
         const t = ENTITIES[f.ref!];
         let query = supabase.from(t.table).select(["id", ...t.labelCols].join(","));
-        // Danh mục lớn (hơn 1,000 địa điểm): chỉ đưa vào bộ lọc những mục đang có dòng trong danh sách này
-        if (entity?.listNotNull === f.key) {
-          const { data: used } = await supabase.from(entity.table).select(f.key).not(f.key, "is", null).limit(1000);
-          const ids = [...new Set(((used ?? []) as unknown as Record<string, string>[]).map((r) => r[f.key]))].slice(0, 300);
-          query = query.in("id", ids);
+        // Danh mục lớn (hơn 1,000 địa điểm): chỉ đưa vào bộ lọc những địa điểm có trong danh sách này
+        let max = 300;
+        if (entity?.siteRows?.key === f.key) {
+          const ids = [...(await subCounts(supabase, entity.table, f.key)).keys()].slice(0, 200);
+          query = query.eq("is_sub_location", false).or(`${f.key}.not.is.null,and(customer_id.not.is.null,is_depot.is.false)${ids.length ? `,id.in.(${ids.join(",")})` : ""}`);
+          max = 1000;
         }
-        const { data } = await query.order(t.labelCols[0]).limit(300);
+        const { data } = await query.order(t.labelCols[0]).limit(max);
         out[f.key] = ((data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({ value: String(r.id), label: rowLabel(t, r) }));
       }),
   );

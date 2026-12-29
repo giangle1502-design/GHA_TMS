@@ -22,7 +22,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       {nav}
       {active === "delivery_points" ? (
         <p className="mb-3 text-sm text-muted-foreground">
-          Mỗi dòng là một mã giao hàng: chọn địa điểm (VD TOPSAIL), đặt mã giao hàng, rồi nhập địa chỉ, thông tin xuất hóa đơn và map riêng của mã đó. Một địa điểm có bao nhiêu mã cũng được.
+          Mỗi địa điểm của khách có sẵn một dòng “Tại địa điểm”, dùng luôn địa chỉ của địa điểm. Chỉ bấm Thêm mới khi giao ở nơi khác: chọn địa điểm (VD TOPSAIL), đặt mã, rồi nhập địa chỉ, thông tin xuất hóa đơn và map của nơi đó.
         </p>
       ) : null}
       {active ? <EntityListSection entityKey={active} searchParams={sp} revalidate="/khach-hang" /> : null}

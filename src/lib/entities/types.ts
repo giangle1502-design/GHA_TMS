@@ -38,6 +38,8 @@ export type FieldDef = {
   list?: boolean;
   /** Có bộ lọc nhanh trên bảng (select/boolean/reference) */
   filter?: boolean;
+  /** Cột tính khi đọc danh sách, không có trong CSDL: không sắp xếp, không lọc được */
+  computed?: boolean;
   /** Chỉ đọc (cột sinh tự động) */
   readOnly?: boolean;
   /** Không hiện trên biểu mẫu */
@@ -115,6 +117,11 @@ export type EntityDef = {
   fixed?: Record<string, string>;
   /** Danh sách chỉ gồm dòng đã điền cột này (VD Điểm giao = địa điểm có gắn khách hàng) */
   listNotNull?: string;
+  /**
+   * Danh sách Mã giao hàng: thêm sẵn cho mỗi địa điểm của khách một dòng "Tại địa điểm" (LE 29/12), dùng thẳng thông tin của địa điểm,
+   * không chép riêng. Bấm Sửa dòng đó mở biểu mẫu của danh mục form. key = cột trỏ tới địa điểm, code = cột mã.
+   */
+  siteRows?: { key: string; code: string; label: string; form: string };
   /** Danh sách bỏ các dòng có cột = giá trị (VD tab Địa điểm không liệt kê các mã giao hàng nằm dưới địa điểm) */
   listExclude?: Record<string, string>;
   /** Giữ đúng thứ tự trường khai báo ở đây, không theo thứ tự biểu mẫu đã lưu của module dùng chung */
