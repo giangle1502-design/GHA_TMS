@@ -155,6 +155,7 @@ export function RefPickCell({
               <div className="group/opt flex items-center rounded hover:bg-accent">
                 <button type="button" role="option" aria-selected={o.value === value} onClick={() => pick(o.value, o.label)} title={o.label} className="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left">
                   <Check className={cn("size-4 shrink-0", o.value === value ? "opacity-100" : "opacity-0")} />
+                  {o.code ? <span className="shrink-0 rounded border border-primary/40 bg-primary/5 px-1.5 text-xs font-semibold text-primary">{o.code}</span> : null}
                   <span className="truncate">{o.label}</span>
                 </button>
                 {itemActs.itemButtons(o)}

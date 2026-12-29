@@ -6,6 +6,7 @@ import { applyConditions, parseConditions } from "@/lib/advanced-filter";
 import { addDaysYMD, startOfDayVN } from "@/lib/format";
 import { advancedFields, effectiveFields, flattenRow, layoutRow, rowLabel } from "./record";
 import { sanitizeSearch } from "./ref-list";
+import { missingColumn } from "@/lib/supabase/missing-column";
 import type { CustomFieldRow, EntityDef, FieldDef, SystemFieldSettings, TableViewConfig } from "./types";
 
 export const PAGE_SIZES = [20, 50, 100] as const;
@@ -96,7 +97,7 @@ function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params:
   if (entity.parentKey && params.parentId) q = q.eq(entity.parentKey, params.parentId);
   const term = params.q ? sanitizeSearch(params.q) : "";
   if (term) {
-    const cols = [...entity.search, ...fields.filter((f) => f.custom && f.type === "text").map((f) => columnRef(f))];
+    const cols = [...entity.search, ...(entity.optionalSearch ?? []), ...fields.filter((f) => f.custom && f.type === "text").map((f) => columnRef(f))];
     if (cols.length) q = q.or(cols.map((c) => `${c}.ilike.*${term}*`).join(","));
   }
   for (const [key, value] of Object.entries(params.filters ?? {})) {
@@ -154,6 +155,8 @@ export async function listRows(
   const from = opts.limit ? 0 : (page - 1) * size;
   query = query.range(from, from + size - 1);
   const { data, error, count } = await query;
+  // CSDL chưa chạy SQL thêm cột tìm kiếm mới: tìm theo các cột cũ
+  if (entity.optionalSearch?.some((c) => missingColumn(error, c))) return listRows(supabase, { ...entity, optionalSearch: undefined }, customRows, params, opts);
   if (error) throw error;
   const rows = ((data ?? []) as Record<string, unknown>[]).map((r) => flattenRow(fields, r));
   const refLabels = await resolveRefLabels(supabase, fields, rows);

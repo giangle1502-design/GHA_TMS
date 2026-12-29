@@ -33,6 +33,7 @@ export function toUserMessage(err: PgLikeError | unknown): string {
   if (code === "42501" && /[À-ỹ]/.test(msg)) return msg; // thông báo tiếng Việt từ trigger/hàm
   if (code === "22023" && /[À-ỹ]/.test(msg)) return msg;
   if (code === "42501" || /row-level security/i.test(msg)) return "Bạn không có quyền thực hiện thao tác này.";
+  if (code === "23505" && msg.includes("locations_customer_delivery_code_key")) return "Mã giao hàng này đã đặt cho điểm giao khác của cùng khách hàng. Đặt mã khác, hoặc sửa điểm đang giữ mã này.";
   if (code === "23505") return "Dữ liệu bị trùng với bản ghi đã có.";
   if (code === "23503") return "Dữ liệu đang được tham chiếu hoặc tham chiếu không tồn tại.";
   if (code === "23514") return "Dữ liệu không hợp lệ theo ràng buộc của hệ thống.";

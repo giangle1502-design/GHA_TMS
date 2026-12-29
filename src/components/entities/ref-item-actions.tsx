@@ -35,8 +35,10 @@ export function useRefItemActions({
   const entity = ENTITIES[refKey];
   const usable = Boolean(entity && !entity.parentKey && !entity.readOnlyRows && !entity.singleton && !entity.createAction);
   const canEdit = usable && Boolean(meta?.access.update);
-  const canArchive = usable && Boolean(meta?.access.update && entity?.activeFilter);
-  const canDelete = usable && Boolean(meta?.access.delete);
+  // Danh mục chỉ xóa mã (clearOnDelete): không có bước Ngừng sử dụng, quyền xóa = quyền sửa
+  const clear = entity?.clearOnDelete;
+  const canArchive = usable && !clear && Boolean(meta?.access.update && entity?.activeFilter);
+  const canDelete = usable && Boolean(clear ? meta?.access.update : meta?.access.delete);
   const [loadingId, setLoadingId] = useState("");
   const [edit, setEdit] = useState<{ record: Record<string, unknown>; refLabels: RefLabels } | null>(null);
   const [del, setDel] = useState<{ o: RefOption; blocked: string } | null>(null);
@@ -135,7 +137,9 @@ export function useRefItemActions({
             <DialogDescription>
               {del?.blocked
                 ? del.blocked
-                : "Chỉ xóa được mục chưa dùng ở chuyến, đơn hàng, tuyến hay bảng giá nào. Không hoàn tác được."}
+                : clear
+                  ? clear.note
+                  : "Chỉ xóa được mục chưa dùng ở chuyến, đơn hàng, tuyến hay bảng giá nào. Không hoàn tác được."}
             </DialogDescription>
           </DialogHeader>
           {del?.blocked && canArchive ? (

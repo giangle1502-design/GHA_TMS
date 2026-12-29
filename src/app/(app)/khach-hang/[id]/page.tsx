@@ -51,7 +51,7 @@ export default async function Page({
           <div>
             <h2 className="text-base font-semibold">Điểm giao hàng</h2>
             <p className="text-sm text-muted-foreground">
-              Mỗi điểm giao có thông tin xuất hóa đơn, địa chỉ và định vị riêng. Tạo đơn cho khách này thì các điểm giao hiện lên đầu ô Điểm giao; chọn điểm nào thì app tài xế lấy đúng địa chỉ và nút Chỉ đường của điểm đó.
+              Mỗi điểm giao có Mã giao hàng (tự đặt, không bắt buộc), thông tin xuất hóa đơn, địa chỉ và định vị riêng. Tạo đơn cho khách này thì các điểm giao hiện lên đầu ô Điểm giao; chọn điểm nào thì app tài xế lấy đúng địa chỉ và nút Chỉ đường của điểm đó.
             </p>
           </div>
           <EntityListSection entityKey="customer_locations" searchParams={sp} revalidate={path} parentId={id} />

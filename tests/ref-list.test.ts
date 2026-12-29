@@ -28,6 +28,15 @@ describe("danh mục lưu tạm cho ô chọn", () => {
     expect(filterRefList(loc, list([row({ id: "1", name: "A" })]), "", prefer)[0].group).toBeUndefined();
   });
 
+  it("gõ Mã giao hàng ra đúng điểm giao; danh sách cũ chưa có cột mã vẫn tìm được", () => {
+    const l = list([row({ id: "1", name: "Kho A", customer_id: KH, delivery_code: "VAP-01" }), row({ id: "2", name: "Kho B", customer_id: KH })]);
+    expect(filterRefList(loc, l, "vap-01", prefer)).toEqual([{ value: "1", label: "Kho A", group: prefer.label, code: "VAP-01" }]);
+    expect(filterRefList(loc, l, "kho b")[0].code).toBeUndefined();
+    expect(cols.at(-1)).toBe("delivery_code");
+    const old = list([row({ id: "1", name: "Kho A" }).slice(0, -1)]);
+    expect(filterRefList(loc, old, "kho a").map((o) => o.value)).toEqual(["1"]);
+  });
+
   it("chỉ lưu danh mục; dữ liệu có 3PL, khách hàng, số điện thoại không ghi xuống máy", () => {
     const tables = Object.keys(REF_LISTS).map((k) => ENTITIES[k].table);
     expect([...new Set(tables)].sort()).toEqual(["customers", "drivers", "locations", "products", "suppliers", "vehicle_types", "vehicles"]);
