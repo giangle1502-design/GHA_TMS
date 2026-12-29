@@ -78,9 +78,15 @@ export function EntityFormDialog({
   const blank = () =>
     initialValues ? toFormValues(fields, { ...Object.fromEntries(fields.map((f) => [f.key, f.defaultValue])), ...initialValues }) : toFormValues(fields, null);
   const form = useForm<Values>({ resolver, defaultValues: record ? toFormValues(fields, record) : blank(), mode: "onSubmit" });
-  // Mở lại hộp thêm mới: điền giá trị mới nhất (chữ vừa gõ, thông tin chuyến)
+  // Mỗi lần mở: điền lại từ đầu. Thêm mới: chữ vừa gõ, thông tin chuyến. Sửa: dữ liệu của bản ghi
+  // (LE 29/12: lưu xong mở lại đúng dòng đó thì biểu mẫu trống; bấm Hủy rồi mở lại thì còn chữ gõ dở)
+  const openedWith = useRef<Values | null>(null);
   useEffect(() => {
-    if (open && !record) form.reset(blank());
+    if (open) {
+      const init = record ? toFormValues(fields, record) : blank();
+      openedWith.current = init;
+      form.reset(init);
+    }
     autoNames.current = {};
     lastAuto.current = "";
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,6 +99,8 @@ export function EntityFormDialog({
     const last = calcPrev.current;
     calcPrev.current = { key: calcKey, values };
     if (!last || last.key !== calcKey) return; // vừa mở / đổi bản ghi: chỉ ghi nhận
+    const init = openedWith.current;
+    if (init && fields.every((f) => String(init[f.key] ?? "") === String(values[f.key] ?? ""))) return; // vừa điền dữ liệu lúc mở
     const prev = last.values;
     for (const f of fields) {
       if (!f.autoCalc) continue;
