@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useRef, useState, useTransition, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ReturnLink, ReturnToProvider } from "@/components/layout/return-link";
-import { CustomFieldCell, ShipmentDateCell, ShipmentInputCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
+import { CustomFieldCell, DeliveryCodeCell, ShipmentDateCell, ShipmentInputCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
 import {
   flexRender,
   getCoreRowModel,
@@ -52,7 +52,7 @@ import { CancelDialog, DeleteCancelledButton, PurgeShipmentButton, RestoreShipme
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
 import { DriverInfoButton } from "./driver-info-button";
 import { GroupCodes, LoadGroupButton, PerTrip } from "./load-group-button";
-import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, rowMembers, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type SortVal = string | number | null | undefined;
 type Col = {
@@ -73,6 +73,8 @@ type Col = {
   /** Giá trị khi xuất Excel (mặc định lấy giá trị sắp xếp) */
   text?: (r: ShipmentListRow, now: number) => string | number | null;
   render: (r: ShipmentListRow, now: number) => ReactNode;
+  /** Như render nhưng sửa được ngay trong ô */
+  renderEdit?: (r: ShipmentListRow, now: number) => ReactNode;
 };
 
 const SERVICE_KIND_PLACEHOLDER = "service_kind";
@@ -91,13 +93,22 @@ function RouteLeg({ name, title }: { name: string; title: string }) {
  * Ô Tuyến đường: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
  * kèm Hạ hàng (trường "Điểm hạ hàng" nếu có) và Hạ rỗng trái tuyến
  */
-function routeCell(r: ShipmentListRow, dropOff?: string) {
+function routeCell(r: ShipmentListRow, dropOff?: string, editDelivery = false) {
   return (
       <>
         <div className="truncate" title={r.pickup_name ? `Điểm nhận: ${r.pickup_name}` : undefined}>
           {r.pickup_name}
         </div>
-        {r.delivery_name ? <RouteLeg name={rowDeliveryLabel(r)} title="Điểm giao" /> : null}
+        {r.delivery_name && editDelivery ? (
+          <div className="flex items-start gap-1">
+            <ArrowRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 break-words">
+              <DeliveryCodeCell ids={rowMembers(r).map((m) => m.id)} locationId={r.delivery_location_id} name={rowDeliveryLabel(r)} code={r.shipment_code} />
+            </span>
+          </div>
+        ) : r.delivery_name ? (
+          <RouteLeg name={rowDeliveryLabel(r)} title="Điểm giao" />
+        ) : null}
         {r.empty_return_name ? <RouteLeg name={r.empty_return_name} title="Điểm hạ rỗng" /> : null}
         {dropOff ? (
           <div className="truncate text-xs text-muted-foreground" title={`Điểm hạ hàng: ${dropOff}`}>
@@ -233,6 +244,7 @@ const BASE_COLS: Col[] = [
     sort: (r) => routeLine(r),
     text: (r) => routeText(r),
     render: (r) => routeCell(r),
+    renderEdit: (r) => routeCell(r, undefined, true),
   },
   { key: "pickup_name", label: "Điểm nhận", width: 170, defaultHidden: true, sort: (r) => r.pickup_name, render: (r) => <div className="truncate">{r.pickup_name}</div> },
   { key: "delivery_name", label: "Điểm giao", width: 170, defaultHidden: true, sort: (r) => r.delivery_name, render: (r) => <div className="truncate">{r.delivery_name}</div> },
@@ -470,7 +482,7 @@ export function DispatchTable({
       // Đã có trường "Loại hình vận chuyển" thì cột đó đứng đúng chỗ này
       if (c.key === SERVICE_KIND_PLACEHOLDER) list.push(kindCol ? extra(kindCol) : c);
       else if (c.key === "route" && dropCol)
-        list.push({ ...c, text: (r) => routeText(r, val(r, dropCol.key)?.[0]), render: (r) => routeCell(r, val(r, dropCol.key)?.[0]) });
+        list.push({ ...c, text: (r) => routeText(r, val(r, dropCol.key)?.[0]), render: (r) => routeCell(r, val(r, dropCol.key)?.[0]), renderEdit: (r) => routeCell(r, val(r, dropCol.key)?.[0], true) });
       else list.push(c);
     }
     for (const c of extraColumns) if (!c.serviceKind) list.push(extra(c));
@@ -552,9 +564,16 @@ export function DispatchTable({
             <ShipmentInputCell r={r} field="notes" label="Ghi chú" display={r.notes} editable={edit} />
           ) : def && !grouped ? (
             <CustomFieldCell r={r} def={def} display={c.render(r, now)} editable={edit} />
+          ) : c.key === "route" && grouped && canAssign && r.status !== "cancelled" ? (
+            // Xe ghép: cùng điểm giao thì đổi một lần cho cả nhóm, khác thì từng chuyến
+            rowMembers(r).every((m) => m.delivery_location_id === head.delivery_location_id) ? (
+              (c.renderEdit ?? c.render)(r, now)
+            ) : (
+              <PerTrip r={r}>{(m) => (c.renderEdit ?? c.render)(m, now)}</PerTrip>
+            )
           ) : c.key === "route" && !grouped ? (
             <>
-              {c.render(r, now)}
+              {edit && c.renderEdit ? c.renderEdit(r, now) : c.render(r, now)}
               {/* Chưa có điểm hạ rỗng: chọn ngay trong ô Tuyến đường */}
               {edit && !r.empty_return_name ? (
                 <ShipmentRefCell

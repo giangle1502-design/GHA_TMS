@@ -13,6 +13,7 @@ import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { parseNumberVN } from "@/lib/entities/record";
 import { alignRcPassCarrier, findRevenueCostRows, matchDepotNames, saveRevenueCost, setRcPassFlag } from "@/lib/finance/revenue-cost-actions";
 import { isPaidField, isPaidText, isTextField, rcAllRefs, rcLock, rcText, rcValue, type RcChange, type RcChangeResult, type RcFeeCol, type RcField, type RcRow } from "@/lib/finance/revenue-cost-types";
+import { RouteWithDelivery } from "@/components/shipments/quick-cells";
 import { cn } from "@/lib/utils";
 import { useRcCell, useRcLive, useRcStatus, type CellState } from "./rc-live";
 
@@ -160,7 +161,11 @@ export function RevenueCostGrid({
       { key: "order_code", label: "Mã đơn", width: 120, value: (r) => r.orderCode, defaultHidden: true },
       { key: "status", label: "Trạng thái", width: 110, value: (r) => STATUS[r.status] ?? r.status, defaultHidden: true },
       { key: "customer", label: "Khách hàng", width: 170, value: (r) => r.customer },
-      { key: "route", label: "Tuyến đường", width: 240, value: (r) => r.route },
+      { key: "route", label: "Tuyến đường", width: 240, value: (r) => r.route,
+        render: function RouteCell(r: RcRow) {
+          return <RcRouteCell row={r} editable={canEdit} />;
+        },
+      },
       { key: "plate", label: "Số xe", width: 100, value: (r) => r.plate },
       {
         key: "container_no",
@@ -461,6 +466,13 @@ function PassDiffCell({ row, editable }: { row: RcRow; editable: boolean }) {
       ) : null}
     </div>
   );
+}
+
+/** Tuyến đường: bấm tên điểm giao để chọn mã giao hàng */
+function RcRouteCell({ row, editable }: { row: RcRow; editable: boolean }) {
+  const { reload } = useRcLive();
+  if (!editable || row.cancelled || !row.deliveryId) return row.route;
+  return <RouteWithDelivery route={row.route} name={row.delivery} ids={row.ids} locationId={row.deliveryId} code={row.code} onSaved={reload} />;
 }
 
 /** Ô tick "Có chi hộ": hiện ngay khi tick, lưu nền, bảng nhận lại dòng đã tính lại */

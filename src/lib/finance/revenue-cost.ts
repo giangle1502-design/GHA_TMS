@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ShipmentListRow } from "@/lib/shipments";
-import { groupHead, mergeLoadGroups, rowMembers, tripPriced } from "@/lib/load-group";
+import { groupHead, mergeLoadGroups, rowDeliveryLabel, rowMembers, rowRouteLabel, tripPriced } from "@/lib/load-group";
 import type { RcFeeCol, RcFeeRole, RcRow } from "@/lib/finance/revenue-cost-types";
 
 type FeeLine = { shipment_id: string; fee_type_id: string | null; amount: number | string; fee_kind: string | null; ref_no: string | null };
@@ -199,7 +199,9 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       pickupAt: g.pickup_at,
       status: g.status,
       customer: g.customer_name ?? "",
-      route: [g.route_label ?? `${g.pickup_name ?? "-"} → ${g.delivery_name ?? "-"}`, g.empty_return_name].filter(Boolean).join(" → "),
+      route: rowRouteLabel(g),
+      delivery: rowDeliveryLabel(g),
+      deliveryId: members.every((m) => m.delivery_location_id === head.delivery_location_id) ? (head.delivery_location_id ?? null) : null,
       plate: g.plate_number ?? "",
       containerNo: [...new Set(members.map((m) => contOf.get(m.id)).filter(Boolean))].join(", "),
       emptyReturn: g.empty_return_name ?? "",
