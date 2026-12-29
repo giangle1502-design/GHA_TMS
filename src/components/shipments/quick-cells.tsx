@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Check, ChevronDown, Loader2, Plus, X } from "lucide-react";
@@ -11,11 +11,13 @@ import { invalidateRefs, loadMeta, useRefSearch } from "@/components/entities/re
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
-import { quickEditShipment, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
+import { quickEditShipment, setDeliveryCode, type QuickEditInput } from "@/app/(app)/dieu-phoi/actions";
 import { updateShipmentCustom, updateShipmentField } from "@/app/(app)/chuyen-xe/actions";
 import { formatValue, parseNumberVN } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
 import type { ShipmentListRow } from "@/lib/shipments";
+import { deliveryPlaceOf } from "@/lib/entities/delivery-code-actions";
+import type { RefOption } from "@/lib/entities/ref-list";
 import { cn } from "@/lib/utils";
 
 /*
@@ -57,6 +59,10 @@ export function RefPickCell({
   hint,
   prefer,
   quickDefaults,
+  where,
+  firstOption,
+  startOpen = false,
+  triggerClassName,
 }: {
   refKey: string;
   value: string | null | undefined;
@@ -72,10 +78,18 @@ export function RefPickCell({
   prefer?: { col: string; value: string; label: string; otherLabel: string };
   /** Giá trị điền sẵn khi bấm Thêm mới */
   quickDefaults?: Record<string, unknown>;
+  /** Chỉ hiện dòng có cột = giá trị */
+  where?: Record<string, string>;
+  /** Lựa chọn cố định đứng đầu, không sửa / xóa tại đây (VD "Tại địa điểm") */
+  firstOption?: RefOption;
+  /** Mở sẵn danh sách khi vừa hiện */
+  startOpen?: boolean;
+  /** Nút dạng chữ nằm trong câu (thay cho nút chiếm hết ô) */
+  triggerClassName?: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const [q, setQ] = useState("");
-  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, prefer });
+  const { options, setOptions, loading, search } = useRefSearch({ refKey, value, where, prefer });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Nút "+ Thêm mới" (quy tắc của LE: ô chọn nào cũng thêm mới được tại chỗ)
   const entity = ENTITIES[refKey];
@@ -100,6 +114,11 @@ export function RefPickCell({
       if (id === (value ?? "") && allowClear) onPick("", "");
     },
   });
+  const onStart = useRef(startOpen ? () => (search("", true), loadMeta(refKey).then(setMeta)) : null);
+  useEffect(() => {
+    onStart.current?.();
+    onStart.current = null;
+  }, []);
   if (!editable) return <div className="truncate">{display}</div>;
   const canQuick = Boolean(entity?.quickFields && meta?.access.create);
 
@@ -121,12 +140,12 @@ export function RefPickCell({
       }}
     >
       <PopoverTrigger asChild>
-        <button type="button" disabled={pending} title={title} className={cn(cellBtn, "group/ref")}>
-          {pending ? <Loader2 className="size-3.5 animate-spin" /> : <span className="min-w-0 flex-1 truncate">{display || empty}</span>}
-          <ChevronDown className="size-3 shrink-0 opacity-0 group-hover/ref:opacity-60" />
+        <button type="button" disabled={pending} title={title} className={triggerClassName ?? cn(cellBtn, "group/ref")}>
+          {triggerClassName ? display : pending ? <Loader2 className="size-3.5 animate-spin" /> : <span className="min-w-0 flex-1 truncate">{display || empty}</span>}
+          {triggerClassName ? null : <ChevronDown className="size-3 shrink-0 opacity-0 group-hover/ref:opacity-60" />}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-0">
+      <PopoverContent align="start" className={cn("w-72 p-0", firstOption && "w-96 max-w-[calc(100vw-1rem)]")}>
         <div className="border-b p-2">
           <Input autoFocus placeholder="Gõ để tìm…" value={q} onChange={(e) => {
             const t = e.target.value;
@@ -141,13 +160,21 @@ export function RefPickCell({
               <Loader2 className="size-4 animate-spin" /> Đang tìm…
             </li>
           ) : null}
+          {firstOption ? (
+            <li>
+              <button type="button" role="option" aria-selected={firstOption.value === value} onClick={() => pick(firstOption.value, firstOption.label)} title={firstOption.label} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
+                <Check className={cn("size-4 shrink-0", firstOption.value === value ? "opacity-100" : "opacity-0")} />
+                <span className="truncate">{firstOption.label}</span>
+              </button>
+            </li>
+          ) : null}
           {!loading && options.length === 0 ? (
             <li className="px-2 py-2 text-muted-foreground">
               {q.trim() ? `Không có “${q.trim()}”.` : "Danh mục đang trống."}
               {canQuick ? " Bấm “Thêm mới” bên dưới để tạo ngay." : ""}
             </li>
           ) : null}
-          {options.map((o, i) => (
+          {options.filter((o) => o.value !== firstOption?.value).map((o, i) => (
             <li key={o.value}>
               {o.group && o.group !== options[i - 1]?.group ? (
                 <div className={cn("px-2 pt-1.5 pb-1 text-xs font-semibold text-muted-foreground uppercase", i > 0 && "mt-1 border-t")}>{o.group}</div>
@@ -425,6 +452,83 @@ export function ShipmentRefCell({ r, field, display, editable }: { r: ShipmentLi
       title={`Bấm để đổi ${m.label.toLowerCase()} chuyến ${r.shipment_code}`}
       onPick={(id) => save({ field, value: id } as Omit<QuickEditInput, "shipmentId" | "version">)}
     />
+  );
+}
+
+const legBtn = "inline rounded border-b border-dashed border-primary/50 text-left hover:border-primary hover:bg-background hover:text-primary disabled:opacity-60";
+
+/**
+ * Phần Điểm giao trong ô Tuyến đường: bấm để chọn mã giao hàng của địa điểm đó, hoặc "Tại địa điểm" (GHA 9072).
+ * Chỉ đổi nơi giao trong cùng địa điểm nên giữ nguyên giá. Xe ghép nhiều đơn giao cùng chỗ: đổi cho cả nhóm.
+ */
+export function DeliveryCodeCell({ ids, locationId, name, code, onSaved }: { ids: string[]; locationId: string; name: string; /** Mã chuyến, để báo kết quả */ code: string; onSaved?: () => void }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [info, setInfo] = useState<{ id: string; base: string; site: string | null } | null>(null);
+  const title = `Bấm để chọn điểm giao / mã giao hàng chuyến ${code}`;
+  const display = (
+    <>
+      {name}
+      {pending ? <Loader2 className="ml-0.5 inline size-3 animate-spin" /> : <ChevronDown className="ml-0.5 inline size-3 text-primary" />}
+    </>
+  );
+  const cur = info?.id === locationId ? info : null;
+  if (!cur)
+    return (
+      <button
+        type="button"
+        disabled={pending}
+        title={title}
+        className={legBtn}
+        onClick={() =>
+          start(async () => {
+            const res = await deliveryPlaceOf(locationId);
+            if (!res.ok || !res.data) return void toast.error(res.ok ? "Không tìm thấy điểm giao." : res.error);
+            setInfo({ id: locationId, base: res.data.base, site: res.data.site });
+          })
+        }
+      >
+        {display}
+      </button>
+    );
+  return (
+    <RefPickCell
+      key={locationId}
+      refKey="delivery_codes"
+      value={locationId}
+      display={display}
+      editable
+      startOpen
+      triggerClassName={legBtn}
+      pending={pending}
+      where={{ parent_location_id: cur.base }}
+      quickDefaults={{ parent_location_id: cur.base }}
+      firstOption={cur.site !== null ? { value: cur.base, label: cur.site ? `Tại địa điểm – ${cur.site}` : "Tại địa điểm" } : undefined}
+      hint="Chỉ gồm các điểm giao của địa điểm này. Đổi sang địa điểm khác: sửa ở cột Điểm giao."
+      title={title}
+      onPick={(id) =>
+        start(async () => {
+          const res = await setDeliveryCode({ shipmentIds: ids, locationId: id });
+          if (!res.ok) return void toast.error(`${code}: ${res.error}`);
+          toast.success(`${code}: đã đổi điểm giao.`);
+          if (onSaved) onSaved();
+          else router.refresh();
+        })
+      }
+    />
+  );
+}
+
+/** Tuyến đường một dòng, phần Điểm giao bấm được để chọn mã giao hàng */
+export function RouteWithDelivery({ route, name, ...cell }: { route: string } & Parameters<typeof DeliveryCodeCell>[0]) {
+  const i = name ? route.indexOf(`→ ${name}`) : -1;
+  if (i < 0) return route;
+  return (
+    <>
+      {route.slice(0, i + 2)}
+      <DeliveryCodeCell name={name} {...cell} />
+      {route.slice(i + 2 + name.length)}
+    </>
   );
 }
 

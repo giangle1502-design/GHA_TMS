@@ -1973,6 +1973,9 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
     } else if (d.field === "pricing_unit") {
       if (c.receivable_id) throw new ActionError("Chuyến đã lập công nợ: không sửa được giá (hủy phiếu công nợ trước).");
       patch.pricing_unit = d.value;
+    } else if (d.field === "delivery_location_id" && (await baseLocationId(supabase, d.value)) === (await baseLocationId(supabase, c.delivery_location_id))) {
+      // Chỉ đổi mã giao hàng trong cùng địa điểm: tuyến và giá không đổi
+      patch.delivery_location_id = d.value;
     } else {
       // Điểm nhận, điểm giao, loại xe: đổi tuyến thì tìm lại bảng giá
       const next = {
@@ -2037,5 +2040,34 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
     revalidatePath(`/chuyen-xe/${c.id}`);
     if (d.field === "pickup_at") revalidatePath("/cham-cong");
     return { note };
+  }, "Đã lưu.");
+}
+
+const deliveryCodeSchema = z.object({ shipmentIds: z.array(z.uuid()).min(1).max(20), locationId: z.uuid() });
+
+/** Đổi mã giao hàng ngay trên ô Tuyến đường: chỉ trong cùng địa điểm, nên tuyến và giá giữ nguyên */
+export async function setDeliveryCode(input: z.infer<typeof deliveryCodeSchema>): Promise<ActionResult> {
+  return runAction(async () => {
+    const p = deliveryCodeSchema.safeParse(input);
+    if (!p.success) throw new ActionError("Dữ liệu không hợp lệ");
+    await requirePermission("shipments.update", "dispatch.update");
+    const supabase = await createClient();
+    const { data: rows, error } = await supabase.from("shipments").select("id, status, version, delivery_location_id").in("id", p.data.shipmentIds);
+    if (error) throw error;
+    if (rows?.length !== p.data.shipmentIds.length) throw new ActionError("Không tìm thấy chuyến.");
+    const base = await baseLocationId(supabase, p.data.locationId);
+    for (const r of rows) {
+      if (r.status === "cancelled") throw new ActionError("Chuyến đã hủy, không sửa được.");
+      if ((await baseLocationId(supabase, r.delivery_location_id)) !== base) throw new ActionError("Điểm giao của chuyến vừa đổi sang địa điểm khác. Tải lại trang rồi thử lại.");
+    }
+    for (const r of rows) {
+      if (r.delivery_location_id === p.data.locationId) continue;
+      const { data, error: e } = await supabase.from("shipments").update({ delivery_location_id: p.data.locationId }).eq("id", r.id).eq("version", r.version).select("id");
+      if (e) throw e;
+      if (!data?.length) throw new ActionError("Chuyến vừa được người khác sửa hoặc bạn không có quyền sửa. Tải lại trang rồi thử lại.");
+      revalidatePath(`/chuyen-xe/${r.id}`);
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
   }, "Đã lưu.");
 }

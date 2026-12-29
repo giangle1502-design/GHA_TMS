@@ -58,6 +58,9 @@ export type RcRow = {
   status: string;
   customer: string;
   route: string;
+  /** Điểm giao kèm mã giao hàng trong tuyến, và dòng địa điểm đang gắn (null = xe ghép giao nhiều nơi) */
+  delivery: string;
+  deliveryId: string | null;
   plate: string;
   /** Số cont (shipments.container_no; xe ghép: gộp các cont, cách bằng dấu phẩy) */
   containerNo: string;

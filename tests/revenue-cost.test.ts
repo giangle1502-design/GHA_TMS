@@ -10,7 +10,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   pickupAt: "2026-11-20T01:00:00Z",
   status: "closed",
   customer: "VAP",
-  route: "A → B",
+  route: "A → B", delivery: "", deliveryId: null,
   plate: "61H",
   containerNo: "TGHU1234567",
   emptyReturn: "",
