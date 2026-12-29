@@ -421,7 +421,7 @@ const ADV_KIND: Partial<Record<FieldDef["type"], AdvFieldKind>> = {
 export function advancedFields(fields: FieldDef[]): AdvField[] {
   return fields.flatMap((f) => {
     const kind = ADV_KIND[f.type];
-    if (!kind || (kind === "reference" && !f.ref)) return [];
+    if (!kind || f.computed || (kind === "reference" && !f.ref)) return [];
     return [{ key: f.key, label: f.label, kind, options: f.options?.map((o) => ({ value: o.value, label: o.label })), ref: f.ref }];
   });
 }

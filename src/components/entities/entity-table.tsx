@@ -186,6 +186,8 @@ export function EntityTable(props: EntityTableProps) {
   }
 
   const pk = entity.pk ?? "id";
+  // Dòng "Tại địa điểm": sửa chính địa điểm, bỏ chữ hiển thị ở cột mã
+  const formRecord = useMemo(() => (editing?.__site && entity.siteRows ? { ...editing, [entity.siteRows.code]: null } : editing), [editing, entity]);
   const detailHref = (r: Row) => (entity.detailPath ? entity.detailPath.replace("{id}", String(r[pk])) : null);
 
   const columns = useMemo<ColumnDef<Row>[]>(() => {
@@ -195,7 +197,7 @@ export function EntityTable(props: EntityTableProps) {
       header: f.label,
       size: f.type === "textarea" || f.wide ? 240 : f.type === "boolean" ? 110 : f.key === "code" ? 100 : f.type === "date" ? 120 : f.options?.some((o) => o.tone) ? 136 : 124,
       minSize: 60,
-      enableSorting: !["reference", "formula", "multiselect", "file"].includes(f.type),
+      enableSorting: !f.computed && !["reference", "formula", "multiselect", "file"].includes(f.type),
       meta: { field: f },
       cell: ({ row }) => {
         const r = row.original;
@@ -213,7 +215,7 @@ export function EntityTable(props: EntityTableProps) {
           return (
             <button
               type="button"
-              className="font-medium text-primary hover:underline"
+              className={cn("font-medium text-primary hover:underline", r.__site ? "font-normal italic" : null)}
               onClick={() => {
                 setEditing(r);
                 setFormOpen(true);
@@ -221,6 +223,13 @@ export function EntityTable(props: EntityTableProps) {
             >
               {text || "(chưa có)"}
             </button>
+          );
+        }
+        if (f.key === "delivery_point_count" && v != null) {
+          return (
+            <Link href={`/khach-hang?tab=delivery_points&f_parent_location_id=${String(r[pk])}`} className="block text-right text-primary tabular-nums hover:underline" title="Xem các điểm giao của địa điểm này">
+              {text}
+            </Link>
           );
         }
         if (f.type === "select" && v != null && v !== "") {
@@ -298,7 +307,7 @@ export function EntityTable(props: EntityTableProps) {
               <Pencil className="size-3.5" />
             </Button>
           ) : null}
-          {access.delete ? (
+          {access.delete && !row.original.__site ? (
             <Button size="icon" variant="ghost" className="size-7 text-destructive" aria-label="Xóa" title="Xóa" onClick={() => setDeleting(row.original)}>
               <Trash2 className="size-3.5" />
             </Button>
@@ -646,11 +655,11 @@ export function EntityTable(props: EntityTableProps) {
         <EntityFormDialog
           readOnly={Boolean(editing) && !access.update}
           key={editing ? String(editing[pk]) : "new"}
-          entityKey={entityKey}
+          entityKey={editing?.__site && entity.siteRows ? entity.siteRows.form : entityKey}
           customRows={customRows}
           open={formOpen}
           onOpenChange={setFormOpen}
-          record={editing}
+          record={formRecord}
           parentId={props.parentId}
           initialValues={entity.prefillFromFilter && props.filters[entity.prefillFromFilter] ? { [entity.prefillFromFilter]: props.filters[entity.prefillFromFilter] } : undefined}
           refLabels={refLabels}
