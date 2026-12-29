@@ -108,6 +108,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
   const [rowEdit, setRowEdit] = useState<Map<number, Partial<Record<EditField, string>>>>(new Map());
   /** Khách hàng chọn tay trên từng dòng (chọn trong danh mục, không thêm tên trong file) */
   const [rowCust, setRowCust] = useState<Map<number, string>>(new Map());
+  /** Dòng đã bấm Xóa: bỏ khỏi danh sách, không tạo đơn (file Excel không đổi) */
+  const [removed, setRemoved] = useState<Set<number>>(new Set());
   /** File Excel (sheet COST CONT) đã đọc + bộ lọc Nhà vận chuyển / ngày giao */
   const [sheet, setSheet] = useState<SheetData | null>(null);
   const [sheetFilter, setSheetFilter] = useState<CarrierFilter>(() => ({ carrier: "GHA", from: ymdOf(0), to: ymdOf(0), onlyPending: false }));
@@ -147,6 +149,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     setMap(d.map);
     setHeaderRow(d.headerRow);
     setSkip(new Set());
+    setRemoved(new Set());
   };
   const recordRows = useMemo(() => toRecordRows(grid, map, headerRow), [grid, map, headerRow]);
   const fileRecords: PasteRecord[] = useMemo(() => recordRows.map((x) => x.rec), [recordRows]);
@@ -341,7 +344,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       // Dòng thiếu thông tin hoặc đã sửa tay: mở ô nhập ngay trên dòng để bổ sung
       const editable = errors.length > 0 || rowEdit.has(i) || rowCust.has(i);
       return { i, r, customer, pickup, delivery, product, date, cont, qty, method: deliveryMethodOf(r), errors, warnings, group: "", editable };
-    });
+    }).filter((x) => !removed.has(x.i));
     // Đánh số đơn: tự gợi ý theo nhóm, người dùng sửa được ô "Đơn" (cùng số = một đơn)
     const nums = new Map<string, number>();
     const no = new Map<number, string>();
@@ -361,7 +364,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     return out.map((x) => ({ ...x, orderNo: no.get(x.i) ?? null }));
     // pick đọc manual + matchers
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter, rowEdit, rowCust]);
+  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter, rowEdit, rowCust, removed]);
 
   const errorCount = rows.filter((x) => x.errors.length).length;
   const chosen = rows.filter((x) => !x.errors.length && !skip.has(x.i));
@@ -474,6 +477,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
         setRemember(new Set());
         setRowLoc(new Map());
         resetRowEdits();
+        setRemoved(new Set());
       }
     });
   };
@@ -795,13 +799,23 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
         </Card>
       ) : null}
 
-      {rows.length ? (
+      {rows.length || removed.size ? (
         <Card>
           <CardHeader className="gap-2">
             <CardTitle className="text-base">3. Xem trước và tạo đơn</CardTitle>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <Badge variant="muted">{rows.length} dòng</Badge>
               <Badge variant={errorCount ? "destructive" : "muted"}>{errorCount} chưa đủ thông tin</Badge>
+              {errorCount ? (
+                <Button size="sm" variant="outline" onClick={() => setRemoved((s) => new Set([...s, ...rows.filter((x) => x.errors.length).map((x) => x.i)]))}>
+                  <Trash2 /> Xóa {errorCount} dòng chưa đủ thông tin
+                </Button>
+              ) : null}
+              {removed.size ? (
+                <Button size="sm" variant="ghost" onClick={() => setRemoved(new Set())}>
+                  Hiện lại {removed.size} dòng đã xóa
+                </Button>
+              ) : null}
               <Badge variant="info">
                 Sẽ tạo {orderCount} đơn, {chosen.length} chuyến
               </Badge>
@@ -853,6 +867,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                       "Điểm giao trong file",
                       "Điểm giao (chọn)",
                       "Kiểm tra",
+                      "Xóa",
                     ].map((h) => (
                       <th key={h} className="px-2 py-1.5 whitespace-nowrap">
                         {h}
@@ -998,6 +1013,18 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                           </p>
                         ))}
                         {!x.errors.length && !x.warnings.length ? <span className="text-emerald-700">Hợp lệ</span> : null}
+                      </td>
+                      <td className="px-1 py-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Xóa dòng ${x.i + 1}`}
+                          title="Xóa dòng này: không tạo đơn"
+                          className="text-destructive"
+                          onClick={() => setRemoved((s) => new Set(s).add(x.i))}
+                        >
+                          <Trash2 />
+                        </Button>
                       </td>
                     </tr>
                   ))}
