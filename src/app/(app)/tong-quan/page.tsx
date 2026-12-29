@@ -91,6 +91,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
   // Tuyến = cặp điểm nhận – điểm giao (chuyến cũ chưa gắn mã tuyến vẫn khớp)
   let route = null as RouteRow | null;
+  let deliveryIds: string[] = ["00000000-0000-0000-0000-000000000000"];
   if (f.tuyen) {
     const { data, error } = await supabase
       .from("routes")
@@ -99,6 +100,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       .maybeSingle();
     if (error) throw error;
     route = data as unknown as RouteRow | null;
+    if (route) {
+      // Tuyến tới một Địa điểm gồm cả chuyến giao theo các Mã giao hàng của địa điểm đó
+      const { data: subs, error: e2 } = await supabase.from("locations").select("id").eq("parent_location_id", route.delivery_location_id);
+      if (e2) throw e2;
+      deliveryIds = [...new Set([route.delivery_location_id, ...(subs ?? []).map((x) => x.id as string)])];
+    }
   }
 
   // Áp bộ lọc khách hàng / tài xế / xe / tuyến lên truy vấn shipment_list
@@ -109,7 +116,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     if (f.xe) q = q.eq("vehicle_id", f.xe);
     if (f.tuyen) {
       q = q.eq("pickup_location_id", route?.pickup_location_id ?? "00000000-0000-0000-0000-000000000000");
-      q = q.eq("delivery_location_id", route?.delivery_location_id ?? "00000000-0000-0000-0000-000000000000");
+      q = q.in("delivery_location_id", deliveryIds);
     }
     return q;
   };

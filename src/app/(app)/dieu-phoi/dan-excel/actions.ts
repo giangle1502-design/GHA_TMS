@@ -52,14 +52,17 @@ export async function loadPasteCatalog(): Promise<ActionResult<PasteCatalog>> {
     const supabase = await createClient();
     const [cus, loc, pro, al] = await Promise.all([
       loadAll(supabase, "customers", "id, code, name", "name"),
-      loadAll(supabase, "locations", "id, code, name", "name"),
+      loadAll(supabase, "locations", "id, code, name, delivery_code, is_sub_location", "name"),
       loadAll(supabase, "products", "id, code, name, unit", "code"),
       loadAliases(supabase),
     ]);
     for (const r of [cus, loc]) if (r.error) throw r.error;
     return {
       customers: cus.data,
-      locations: loc.data,
+      // Mã giao hàng (GHA 9072): tên trong file ghi đúng mã thì ra đúng điểm giao của mã đó
+      locations: (loc.data as (CatalogItem & { delivery_code: string | null; is_sub_location: boolean })[]).map(({ delivery_code, is_sub_location, ...l }) =>
+        delivery_code ? { ...l, code: delivery_code, name: is_sub_location ? `${l.name} (${delivery_code})` : l.name } : l,
+      ),
       products: pro.error ? [] : pro.data,
       aliases: al.aliases,
       aliasesReady: al.ready,

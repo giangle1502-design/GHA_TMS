@@ -98,7 +98,7 @@ export type EntityDef = {
   /** Cột tìm kiếm mới thêm bằng SQL nâng cấp: CSDL chưa có cột thì bỏ qua, danh mục vẫn chạy như cũ */
   optionalSearch?: string[];
   /** Nút Xóa chỉ bỏ trống cột này, giữ nguyên bản ghi (VD xóa Mã giao hàng nhưng điểm giao vẫn còn) */
-  clearOnDelete?: { col: string; note: string };
+  clearOnDelete?: { col: string; note: string; /** Dòng có cột boolean này = true thì xóa hẳn như thường */ unless?: string };
   /** Các cột tạo nhãn khi được tham chiếu */
   labelCols: string[];
   /** Tự ghép tên từ hai ô tham chiếu (VD tên tuyến = Điểm nhận → Điểm giao); vẫn sửa được */
@@ -115,6 +115,8 @@ export type EntityDef = {
   fixed?: Record<string, string>;
   /** Danh sách chỉ gồm dòng đã điền cột này (VD Điểm giao = địa điểm có gắn khách hàng) */
   listNotNull?: string;
+  /** Danh sách bỏ các dòng có cột = giá trị (VD tab Địa điểm không liệt kê các mã giao hàng nằm dưới địa điểm) */
+  listExclude?: Record<string, string>;
   /** Giữ đúng thứ tự trường khai báo ở đây, không theo thứ tự biểu mẫu đã lưu của module dùng chung */
   ownOrder?: boolean;
   /** Đang lọc theo cột này thì nút Thêm mới điền sẵn giá trị lọc (VD lọc khách TOPSAIL rồi thêm nhiều điểm giao) */

@@ -170,7 +170,7 @@ async function resolveDepots(supabase: Sb, names: string[]): Promise<Map<string,
   type Loc = { id: string; name: string; code: string | null; is_depot: boolean | null };
   const locs: Loc[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from("locations").select("id, name, code, is_depot").order("id").range(from, from + 999);
+    const { data, error } = await supabase.from("locations").select("id, name, code, is_depot").eq("is_sub_location", false).order("id").range(from, from + 999);
     if (error) throw error;
     locs.push(...((data ?? []) as Loc[]));
     if (!data || data.length < 1000) break;

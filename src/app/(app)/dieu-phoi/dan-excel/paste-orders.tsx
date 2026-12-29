@@ -1091,7 +1091,7 @@ function PlaceCell({
       <ReferenceSelect
         key={v}
         id={`dx-${role}-${i}`}
-        refKey="locations"
+        refKey={role === "delivery" ? "delivery_places" : "locations"}
         value={v}
         initialLabel={label(byId.get(v))}
         invalid={!v}

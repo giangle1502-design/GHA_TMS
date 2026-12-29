@@ -7,6 +7,7 @@ import { lastDayOfMonth, loadTrips, tripDay } from "@/lib/trip-counts";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadCustomFields, visibleCustomRows } from "@/lib/entities/server";
 import { assertActiveRefs } from "@/lib/entities/active-check";
+import { baseLocationId } from "@/lib/base-location";
 import { splitPlateFromDriver } from "@/lib/plate-in-driver";
 import { compactUpper, moduleCustomFields, parseNumberVN, splitCustom, validateRecord } from "@/lib/entities/record";
 import type { FieldDef } from "@/lib/entities/types";
@@ -1268,7 +1269,7 @@ export async function updateOrderFull(
             .from("routes")
             .select("id")
             .eq("pickup_location_id", s.pickupLocationId)
-            .eq("delivery_location_id", s.deliveryLocationId)
+            .eq("delivery_location_id", await baseLocationId(supabase, s.deliveryLocationId))
             .eq("is_active", true)
             .maybeSingle();
           patch.route_id = r?.id ?? null;
@@ -1361,7 +1362,7 @@ async function pricePatch(supabase: Sb, customerId: string, s: z.infer<typeof ed
         .from("routes")
         .select("id")
         .eq("pickup_location_id", s.pickupLocationId)
-        .eq("delivery_location_id", s.deliveryLocationId)
+        .eq("delivery_location_id", await baseLocationId(supabase, s.deliveryLocationId))
         .eq("is_active", true)
         .maybeSingle();
       out.route_id = r?.id ?? null;
@@ -1988,7 +1989,7 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
             .from("routes")
             .select("id")
             .eq("pickup_location_id", next.pickupLocationId)
-            .eq("delivery_location_id", next.deliveryLocationId)
+            .eq("delivery_location_id", await baseLocationId(supabase, next.deliveryLocationId))
             .eq("is_active", true)
             .maybeSingle();
           patch.route_id = r?.id ?? null;
@@ -2020,7 +2021,7 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
               .from("routes")
               .select("id")
               .eq("pickup_location_id", next.pickupLocationId)
-              .eq("delivery_location_id", next.deliveryLocationId)
+              .eq("delivery_location_id", await baseLocationId(supabase, next.deliveryLocationId))
               .eq("is_active", true)
               .maybeSingle();
             patch.route_id = r?.id ?? null;

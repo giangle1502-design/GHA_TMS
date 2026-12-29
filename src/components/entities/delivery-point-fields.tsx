@@ -1,14 +1,14 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
 import { Label } from "@/components/ui/input";
-import { deliveryCodeOf } from "@/lib/entities/delivery-code-actions";
+import { deliveryPlaceOf } from "@/lib/entities/delivery-code-actions";
 import { DELIVERY_PREFER, ReferenceSelect } from "./reference-select";
 
-type Info = { id: string; code: string | null; customerId: string | null };
+type Info = { id: string; base: string; code: string | null; codes: number };
 
 /**
- * Ô Mã giao hàng + ô Điểm giao (GHA 9070). Hai ô cùng chọn một địa điểm: chọn mã thì ra điểm giao và ngược lại.
- * Mã không bắt buộc; điểm giao chưa có mã thì ô mã để trống.
+ * Ô Điểm giao + ô Mã giao hàng (GHA 9072). Điểm giao chọn Địa điểm (VD TOPSAIL), ô mã chỉ hiện các mã của địa điểm đó.
+ * Chọn mã thì chuyến gắn với mã: địa chỉ, thông tin xuất hóa đơn, map lấy của mã. Địa điểm không có mã thì dùng như cũ.
  */
 export function DeliveryPointFields({
   idPrefix,
@@ -30,74 +30,70 @@ export function DeliveryPointFields({
   codeClassName?: string;
   className?: string;
 }) {
-  const [supported, setSupported] = useState(true);
   const [info, setInfo] = useState<Info | null>(null);
-  // Sửa điểm ở ô này thì ô kia đọc lại mã, tên mới
+  // Sửa ngay trong một ô thì ô kia đọc lại
   const [nonce, setNonce] = useState(0);
-  const [edited, setEdited] = useState(0);
 
   useEffect(() => {
+    if (!value) return;
     let alive = true;
-    deliveryCodeOf(value).then((r) => {
-      if (!alive || !r.ok || !r.data) return;
-      setSupported(r.data.supported);
-      setInfo({ id: value, code: r.data.code, customerId: r.data.customerId });
+    deliveryPlaceOf(value).then((r) => {
+      if (alive && r.ok && r.data) setInfo({ id: value, ...r.data });
     });
     return () => {
       alive = false;
     };
   }, [value, nonce]);
 
-  const codeValue = value && customerId && info?.id === value && info.code && info.customerId === customerId ? value : "";
+  const cur = value && info?.id === value ? info : null;
+  const base = cur?.base ?? value;
+  const missing = Boolean(cur && !cur.code && cur.codes > 0);
 
   function onCode(id: string, l: string) {
-    if (id && id === value) {
-      // Vừa sửa điểm đang chọn ngay tại ô mã
+    // Bỏ chọn mã: quay về Địa điểm
+    if (!id) {
       setNonce((n) => n + 1);
-      setEdited((n) => n + 1);
+      if (value !== base) onChange(base, "");
       return;
     }
-    if (id) return onChange(id, l);
-    // Bỏ chọn mã thì bỏ luôn điểm giao; còn vừa xóa mã khỏi danh sách thì điểm giao của đơn vẫn giữ
-    deliveryCodeOf(value).then((r) => {
-      if (r.ok && r.data && !r.data.code) setNonce((n) => n + 1);
-      else onChange("", "");
-    });
+    if (id === value) return setNonce((n) => n + 1);
+    // Mã vừa chọn thuộc địa điểm đang chọn; máy chủ xác nhận lại ngay sau đó
+    setInfo({ id, base, code: l, codes: Math.max(1, cur?.codes ?? 1) });
+    onChange(id, l);
   }
 
   return (
     <>
-      {supported ? (
-        <div className={codeClassName}>
-          <Label htmlFor={`${idPrefix}-code`}>Mã giao hàng (nếu có)</Label>
-          <ReferenceSelect
-            key={`${customerId}-${nonce}`}
-            id={`${idPrefix}-code`}
-            refKey="delivery_codes"
-            value={codeValue}
-            onChange={onCode}
-            disabled={!customerId}
-            placeholder={customerId ? "Chọn hoặc gõ mã" : "Chọn khách hàng trước"}
-            where={{ customer_id: customerId }}
-            quickDefaults={{ customer_id: customerId }}
-          />
-        </div>
-      ) : null}
       <div className={className}>
         {label}
         <ReferenceSelect
-          key={edited}
           id={idPrefix}
           refKey="locations"
-          value={value}
-          initialLabel={edited ? undefined : initialLabel}
+          value={base}
+          initialLabel={initialLabel}
           onChange={(id, l) => {
-            if (id && id === value) setNonce((n) => n + 1);
+            if (id && id === base) return setNonce((n) => n + 1);
             onChange(id, l);
           }}
           prefer={customerId ? { ...DELIVERY_PREFER, value: customerId } : undefined}
           quickDefaults={customerId ? { customer_id: customerId } : undefined}
         />
+      </div>
+      <div className={codeClassName}>
+        <Label htmlFor={`${idPrefix}-code`}>Mã giao hàng{cur && !cur.codes ? " (nếu có)" : ""}</Label>
+        <ReferenceSelect
+          key={`${base}-${nonce}`}
+          id={`${idPrefix}-code`}
+          refKey="delivery_codes"
+          value={cur?.code ? value : ""}
+          onChange={onCode}
+          disabled={!value}
+          invalid={missing}
+          placeholder={!value ? "Chọn điểm giao trước" : cur && !cur.codes ? "Điểm này chưa có mã, bấm + để thêm" : "Chọn mã giao hàng"}
+          where={{ parent_location_id: base }}
+          quickDefaults={{ parent_location_id: base }}
+        />
+        {missing ? <p className="text-xs text-destructive">Điểm này có {cur!.codes} mã giao hàng, chưa chọn mã thì lấy địa chỉ của địa điểm.</p> : null}
       </div>
     </>
   );

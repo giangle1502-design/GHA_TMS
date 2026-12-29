@@ -38,7 +38,7 @@ type FeeCol = { id: string; name: string; groupName: string | null; declaration:
 
 type Ctx = {
   customers: (Named & { status: string })[];
-  locations: (Named & { status: string })[];
+  locations: (Named & { status: string; delivery_code: string | null })[];
   vehicleTypes: Named[];
   vehicles: Vehicle[];
   drivers: Driver[];
@@ -50,11 +50,12 @@ type Ctx = {
 
 /** Toàn bộ địa điểm (máy chủ trả tối đa 1,000 dòng mỗi lần nên đọc từng trang) */
 async function allLocations(supabase: Supa) {
-  const data: { id: string; code: string | null; name: string; status: string }[] = [];
+  const data: { id: string; code: string | null; name: string; status: string; delivery_code: string | null }[] = [];
   for (let p = 0; p < 50; p++) {
-    const r = await supabase.from("locations").select("id, code, name, status").order("id").range(p * 1000, p * 1000 + 999);
+    const r = await supabase.from("locations").select("id, code, name, status, delivery_code, is_sub_location").order("id").range(p * 1000, p * 1000 + 999);
     if (r.error) return { data, error: r.error };
-    data.push(...((r.data ?? []) as typeof data));
+    // Mã giao hàng dưới một địa điểm (GHA 9072) trùng tên với địa điểm: ghi kèm mã để không lẫn
+    data.push(...(r.data ?? []).map((l) => ({ ...l, name: l.is_sub_location ? `${l.name} (${l.delivery_code})` : l.name })));
     if ((r.data ?? []).length < 1000) break;
   }
   return { data, error: null };
@@ -260,7 +261,7 @@ const vnMidnight = (ymd: string) => `${ymd}T00:00:00+07:00`;
 function resolveRows(ctx: Ctx, source: ImportSourceRow[], createLocations: boolean) {
   const byCustomer = finder(ctx.customers, (c) => [c.code]);
   const byCustomerName = finder(ctx.customers, (c) => [c.name]);
-  const byLocation = finder(ctx.locations, (l) => [l.code, l.name]);
+  const byLocation = finder(ctx.locations, (l) => [l.code, l.name, l.delivery_code]);
   const byType = finder(ctx.vehicleTypes, (t) => [t.code, t.name]);
   const byPlate = new Map(ctx.vehicles.map((v) => [compactUpper(v.plate_number), v]));
   const byDriverCode = finder(ctx.drivers, (d) => [d.code, d.phone?.replace(/\D/g, "")]);

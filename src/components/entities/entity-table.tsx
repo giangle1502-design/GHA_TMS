@@ -680,6 +680,7 @@ export function EntityTable(props: EntityTableProps) {
           <>
             Bản ghi <b>{deleting ? String(deleting.code ?? deleting[entity.labelCols[0]] ?? "") : ""}</b> sẽ bị xóa vĩnh viễn. Nếu dữ liệu đã được sử dụng ở chuyến, bảng giá hoặc
             chứng từ, hệ thống sẽ từ chối và bạn nên chuyển sang trạng thái ngừng sử dụng.
+            {entity.clearOnDelete ? ` ${entity.clearOnDelete.note}` : null}
           </>
         }
         confirmLabel="Xóa"

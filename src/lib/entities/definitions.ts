@@ -800,10 +800,12 @@ export const ENTITIES: Record<string, EntityDef> = {
     autoCode: true,
     customModule: "locations",
     search: ["code", "name", "company_name", "full_address", "province"],
-    optionalSearch: ["delivery_code"],
+    // Mã giao hàng nằm dưới một địa điểm (GHA 9072) hiện ở tab Điểm giao và ô Mã giao hàng, không lẫn vào danh sách địa điểm
+    refExclude: { is_sub_location: "true" },
+    listExclude: { is_sub_location: "true" },
     defaultSort: { key: "code" },
     labelCols: ["name", "full_address"],
-    quickFields: ["name", "customer_id", "delivery_code", "full_address", "billing_address", "contact_name", "phone", "google_maps_url"],
+    quickFields: ["name", "customer_id", "full_address", "billing_address", "contact_name", "phone", "google_maps_url"],
     activeFilter: { col: "status", value: "active" },
     archiveHint: "Địa điểm đã dùng trong chuyến, tuyến hoặc bảng giá thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
     fields: [
@@ -811,11 +813,7 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "name", label: "Tên địa điểm", type: "text", required: true, list: true, maxLength: 250 },
       {
         key: "customer_id", label: "Khách hàng", type: "reference", ref: "customers", list: true, filter: true,
-        help: "Điểm giao hàng của khách nào (một khách có nhiều điểm giao). Để trống nếu là điểm dùng chung: cảng, kho, depot. Tạo đơn chọn khách này thì các điểm giao của khách hiện lên đầu ô Điểm giao. Cần chạy SQL 9046.",
-      },
-      {
-        key: "delivery_code", label: "Mã giao hàng", type: "text", list: true, maxLength: 40, placeholder: "VD: VAP-01",
-        help: "Tự đặt theo cách gọi của khách, không bắt buộc. Tạo đơn chọn khách rồi chọn mã là ra đúng điểm này. Mỗi mã chỉ dùng cho một điểm giao của khách. Cần chạy SQL 9070.",
+        help: "Điểm giao hàng của khách nào. Để trống nếu là điểm dùng chung: cảng, kho, depot. Tạo đơn chọn khách này thì địa điểm hiện lên đầu ô Điểm giao. Một địa điểm có nhiều mã giao hàng thì thêm mã ở tab Điểm giao.",
       },
       { key: "company_name", label: "Tên công ty tại điểm", type: "text", list: true, maxLength: 250 },
       { key: "full_address", label: "Địa chỉ đầy đủ", type: "text", required: true, list: true, wide: true, maxLength: 500 },
@@ -2961,7 +2959,7 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "offroute_return_location_id", label: "Điểm hạ rỗng trái tuyến", type: "reference", ref: "locations", list: true, help: "Không bắt buộc. Hạ rỗng ở nơi khác tuyến thường; hiện ở Điều phối, Quản lý chuyến và app tài xế." },
       { key: "container_qty", label: "Số lượng cont", type: "number", integer: true, min: 1, max: 100, required: true, list: true, defaultValue: 1, help: "Bắt buộc. Tích tạo đơn sẽ tạo đúng bấy nhiêu đơn trong Điều phối (mỗi cont một đơn)." },
       { key: "pickup_location_id", label: "Điểm nhận", type: "reference", ref: "locations", required: true, list: true },
-      { key: "delivery_location_id", label: "Điểm giao", type: "reference", ref: "locations", required: true, list: true },
+      { key: "delivery_location_id", label: "Điểm giao", type: "reference", ref: "delivery_places", required: true, list: true },
       { key: "route_name", label: "Tuyến đường", type: "text", list: true, maxLength: 300, help: "Tự ghép Điểm nhận → Điểm giao; sửa lại được." },
       { key: "trip_order", label: "Thứ tự chuyến", type: "number", integer: true, min: 1, max: 99, list: true, help: "1, 2, 3… Tài xế bắt buộc nhận chuyến đúng thứ tự trong ngày (chưa nhận chuyến 1 thì không nhận được chuyến 2)." },
       { key: "pickup_phone", label: "SĐT điểm nhận", type: "phone", help: "Không bắt buộc. Để trống = SĐT của địa điểm. Tài xế bấm gọi được." },
@@ -3000,61 +2998,68 @@ ENTITIES.customer_locations = {
     ),
 };
 
-// Tab Điểm giao cạnh tab Địa điểm (LE 29/12): điểm giao của mọi khách, mỗi dòng một điểm.
-// Biểu mẫu đi theo thứ tự chọn khách, đặt mã, rồi địa chỉ, thông tin xuất hóa đơn, map; cùng bảng locations nên dùng ngay khi tạo đơn.
-const DELIVERY_POINT_FIELDS: [string, Partial<FieldDef>][] = [
-  ["customer_id", { required: true, help: "Điểm giao này của khách nào. Chưa có khách thì bấm + để thêm." }],
-  ["delivery_code", { placeholder: "VD: TOPSAIL-01", help: "Tự đặt, mỗi điểm giao một mã, không trùng trong cùng một khách. Khách không dùng mã thì để trống." }],
-  ["name", { label: "Tên điểm giao", placeholder: "VD: Kho Bình Dương, Nhà máy Long An", help: "Tên hiện trên tuyến đường, kèm mã giao hàng." }],
-  ["full_address", { label: "Địa chỉ giao hàng" }],
-  ["billing_address", { list: true }],
-  ["google_maps_url", { list: true, label: "Map (link Google Maps)" }],
-  ["latitude", { list: true }],
-  ["longitude", { list: true }],
-  ["contact_name", {}],
-  ["phone", {}],
-  ["company_name", { list: false }],
-  ["tax_code", {}],
-  ["province", { list: false }],
-  ["email", {}],
-  ["operating_hours", {}],
-  ["gate_instructions", {}],
-  ["delivery_notes", {}],
-  ["status", {}],
+// Tab Điểm giao cạnh tab Địa điểm (LE 29/12): mỗi dòng là một Mã giao hàng thuộc một Địa điểm (GHA 9072),
+// có địa chỉ, thông tin xuất hóa đơn, map riêng. Cùng bảng locations: chuyến chọn mã nào thì app tài xế, bảng kê lấy theo mã đó.
+// Tên điểm luôn là tên của Địa điểm (CSDL tự điền).
+const DELIVERY_POINT_FIELDS: FieldDef[] = [
+  { key: "parent_location_id", label: "Địa điểm", type: "reference", ref: "locations", required: true, list: true, filter: true, help: "Mã giao hàng này thuộc địa điểm nào (VD TOPSAIL). Một địa điểm có nhiều mã. Chưa có địa điểm thì bấm + để thêm." },
+  { key: "delivery_code", label: "Mã giao hàng", type: "text", required: true, list: true, maxLength: 40, placeholder: "VD: TOPSAIL-BBHUNGTIN", help: "Tự đặt, không trùng trong cùng một địa điểm hoặc cùng một khách. Tuyến đường hiện: Địa điểm (Mã giao hàng)." },
+  ...(
+    [
+      ["full_address", { label: "Địa chỉ giao hàng" }],
+      ["billing_address", { list: true }],
+      ["google_maps_url", { list: true, label: "Map (link Google Maps)" }],
+      ["latitude", { list: true }],
+      ["longitude", { list: true }],
+      ["customer_id", { help: "Để trống thì lấy khách hàng của Địa điểm." }],
+      ["contact_name", {}],
+      ["phone", {}],
+      ["company_name", { list: false }],
+      ["tax_code", {}],
+      ["province", { list: false }],
+      ["email", {}],
+      ["operating_hours", {}],
+      ["gate_instructions", {}],
+      ["delivery_notes", {}],
+      ["status", {}],
+    ] as [string, Partial<FieldDef>][]
+  ).map(([key, extra]) => ({ ...ENTITIES.locations.fields.find((f) => f.key === key)!, ...extra })),
 ];
 ENTITIES.delivery_points = {
   ...ENTITIES.locations,
   key: "delivery_points",
   label: "Điểm giao",
-  singular: "điểm giao",
-  search: ["name", "company_name", "full_address", "billing_address"],
+  singular: "mã giao hàng",
+  search: ["delivery_code", "name", "company_name", "full_address", "billing_address"],
   defaultSort: { key: "created_at", desc: true },
-  listNotNull: "customer_id",
+  labelCols: ["delivery_code", "full_address"],
+  refExclude: undefined,
+  listExclude: undefined,
+  listNotNull: "parent_location_id",
   ownOrder: true,
-  prefillFromFilter: "customer_id",
-  quickFields: undefined,
-  archiveHint: "Điểm giao đã dùng trong đơn hoặc chuyến thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
-  fields: DELIVERY_POINT_FIELDS.map(([key, extra]) => ({ ...ENTITIES.locations.fields.find((f) => f.key === key)!, ...extra })),
+  prefillFromFilter: "parent_location_id",
+  clearOnDelete: {
+    col: "delivery_code",
+    unless: "is_sub_location",
+    note: "Mã đã dùng ở chuyến, đơn hàng thì không xóa được, hãy Ngừng sử dụng. Mã đặt ngay trên địa điểm thì chỉ bỏ mã, địa điểm vẫn còn.",
+  },
+  archiveHint: "Mã giao hàng đã dùng trong đơn hoặc chuyến thì không xóa được; hãy chuyển sang Ngừng hoạt động.",
+  quickFields: ["delivery_code", "parent_location_id", "full_address", "billing_address", "google_maps_url", "latitude", "longitude", "contact_name", "phone"],
+  fields: DELIVERY_POINT_FIELDS,
 };
 
-// Ô Mã giao hàng (GHA 9070): các điểm giao đã đặt mã của khách; cùng bảng locations nên địa chỉ, định vị đi theo mã.
-ENTITIES.delivery_codes = {
+// Ô Mã giao hàng khi tạo đơn / sửa chuyến: các mã của Địa điểm đang chọn
+ENTITIES.delivery_codes = { ...ENTITIES.delivery_points, key: "delivery_codes", label: "Mã giao hàng" };
+
+// Ô Điểm giao chỉ có một ô chọn (sửa ngay trên bảng, dán Excel, kế hoạch): hiện cả địa điểm và từng mã giao hàng của địa điểm
+ENTITIES.delivery_places = {
   ...ENTITIES.locations,
-  key: "delivery_codes",
-  label: "Mã giao hàng",
-  singular: "mã giao hàng",
-  search: ["delivery_code", "name", "company_name", "full_address"],
-  optionalSearch: undefined,
-  labelCols: ["delivery_code", "name", "full_address"],
-  refOr: "delivery_code.not.is.null",
-  clearOnDelete: { col: "delivery_code", note: "Chỉ xóa mã. Điểm giao (tên, địa chỉ, định vị) vẫn còn trong ô Điểm giao, chuyến cũ không đổi." },
-  quickFields: ["delivery_code", "customer_id", "name", "full_address", "google_maps_url", "latitude", "longitude", "contact_name", "phone", "billing_address"],
-  fields: [
-    { ...ENTITIES.locations.fields.find((f) => f.key === "delivery_code")!, required: true, help: "Tự đặt theo cách gọi của khách. Không trùng với điểm giao khác của khách này." },
-    ...ENTITIES.locations.fields
-      .filter((f) => f.key !== "delivery_code")
-      .map((f) => (f.key === "customer_id" ? { ...f, required: true, help: undefined } : f.key === "name" ? { ...f, label: "Tên điểm giao" } : f)),
-  ],
+  key: "delivery_places",
+  label: "Điểm giao",
+  singular: "điểm giao",
+  refExclude: undefined,
+  listExclude: undefined,
+  optionalSearch: ["delivery_code"],
 };
 
 // Ô Điểm hạ rỗng: chỉ hiện depot; thêm mới từ ô này tự đánh dấu depot
