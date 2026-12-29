@@ -37,7 +37,7 @@ export function useRefItemActions({
   const canEdit = usable && Boolean(meta?.access.update);
   // Danh mục chỉ xóa mã (clearOnDelete): không có bước Ngừng sử dụng, quyền xóa = quyền sửa
   const clear = entity?.clearOnDelete;
-  const canArchive = usable && !clear && Boolean(meta?.access.update && entity?.activeFilter);
+  const canArchive = usable && (!clear || Boolean(clear.unless)) && Boolean(meta?.access.update && entity?.activeFilter);
   const canDelete = usable && Boolean(clear ? meta?.access.update : meta?.access.delete);
   const [loadingId, setLoadingId] = useState("");
   const [edit, setEdit] = useState<{ record: Record<string, unknown>; refLabels: RefLabels } | null>(null);

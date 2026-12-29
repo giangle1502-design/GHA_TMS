@@ -94,6 +94,7 @@ function columnRef(f: FieldDef): string {
 function applyFilters(query: any, entity: EntityDef, fields: FieldDef[], params: ListParams) {
   let q = query;
   for (const [k, v] of Object.entries(entity.fixed ?? {})) q = q.eq(k, v);
+  for (const [k, v] of Object.entries(entity.listExclude ?? {})) q = q.neq(k, v);
   if (entity.listNotNull) q = q.not(entity.listNotNull, "is", null);
   if (entity.parentKey && params.parentId) q = q.eq(entity.parentKey, params.parentId);
   const term = params.q ? sanitizeSearch(params.q) : "";
@@ -215,18 +216,21 @@ export async function resolveRefLabels(supabase: SupabaseClient, fields: FieldDe
 }
 
 /** Tùy chọn cho bộ lọc theo cột tham chiếu (tối đa 300 mục) */
-export async function loadFilterOptions(supabase: SupabaseClient, fields: FieldDef[]) {
+export async function loadFilterOptions(supabase: SupabaseClient, fields: FieldDef[], entity?: EntityDef) {
   const out: Record<string, { value: string; label: string }[]> = {};
   await Promise.all(
     fields
       .filter((f) => f.filter && f.type === "reference" && f.ref && ENTITIES[f.ref])
       .map(async (f) => {
         const t = ENTITIES[f.ref!];
-        const { data } = await supabase
-          .from(t.table)
-          .select(["id", ...t.labelCols].join(","))
-          .order(t.labelCols[0])
-          .limit(300);
+        let query = supabase.from(t.table).select(["id", ...t.labelCols].join(","));
+        // Danh mục lớn (hơn 1,000 địa điểm): chỉ đưa vào bộ lọc những mục đang có dòng trong danh sách này
+        if (entity?.listNotNull === f.key) {
+          const { data: used } = await supabase.from(entity.table).select(f.key).not(f.key, "is", null).limit(1000);
+          const ids = [...new Set(((used ?? []) as unknown as Record<string, string>[]).map((r) => r[f.key]))].slice(0, 300);
+          query = query.in("id", ids);
+        }
+        const { data } = await query.order(t.labelCols[0]).limit(300);
         out[f.key] = ((data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({ value: String(r.id), label: rowLabel(t, r) }));
       }),
   );

@@ -36,7 +36,7 @@ export async function EntityListSection({
   if (parentId) params.parentId = parentId;
   const { rows, total, page, size, refLabels, fields } = await listRows(supabase, entity, customRows, params);
   const [filterOptions, statusCounts, advLabels] = await Promise.all([
-    loadFilterOptions(supabase, fields),
+    loadFilterOptions(supabase, fields, entity),
     countByStatus(supabase, entity, fields, params),
     advValueLabels(supabase, fields, params.adv),
   ]);

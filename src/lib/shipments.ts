@@ -120,7 +120,7 @@ export const SHIPMENT_ADV_FIELDS: AdvField[] = [
   { key: "pickup_at", label: "Ngày nhận hàng", kind: "date" },
   { key: "expected_delivery_at", label: "Ngày giao dự kiến", kind: "date" },
   { key: "pickup_location_id", label: "Điểm nhận", kind: "reference", ref: "locations" },
-  { key: "delivery_location_id", label: "Điểm giao", kind: "reference", ref: "locations" },
+  { key: "delivery_location_id", label: "Điểm giao", kind: "reference", ref: "delivery_places" },
   { key: "route_label", label: "Tuyến đường", kind: "text" },
   { key: "empty_return_location_id", label: "Điểm hạ rỗng", kind: "reference", ref: "locations" },
   { key: "offroute_return_location_id", label: "Điểm hạ rỗng trái tuyến", kind: "reference", ref: "locations" },

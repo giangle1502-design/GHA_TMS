@@ -78,10 +78,6 @@ export async function saveRecord(entityKey: string, input: SaveInput): Promise<A
     }
     if (entity.autoCode && "code" in columns && !columns.code) columns.code = "";
 
-    if (entity.table === "locations" && columns.delivery_code && !(entity.parentKey ? input.parentId : columns.customer_id)) {
-      throw new ActionError("Có Mã giao hàng thì chọn Khách hàng của điểm giao này.");
-    }
-
     const payload: Record<string, unknown> = { ...columns, ...(entity.writeFixed ?? {}), ...(entity.fixed ?? {}) };
     if (entity.parentKey) payload[entity.parentKey] = input.parentId;
 
@@ -139,10 +135,16 @@ export async function saveRecord(entityKey: string, input: SaveInput): Promise<A
 export async function deleteRecord(entityKey: string, id: string, revalidate?: string): Promise<ActionResult> {
   return runAction(async () => {
     const { entity, access, supabase } = await context(entityKey);
-    const clear = entity.clearOnDelete;
-    if (clear ? !access.update : !access.delete) throw new ActionError("Bạn không có quyền xóa.");
     if (!isUuid(id)) throw new ActionError("Mã bản ghi không hợp lệ.");
     const pk = entity.pk ?? "id";
+    let clear = entity.clearOnDelete;
+    if (clear?.unless) {
+      const { data: cur, error } = await supabase.from(entity.table).select(clear.unless).eq(pk, id).maybeSingle();
+      if (error) throw error;
+      if (!cur) throw new ActionError("Không tìm thấy bản ghi hoặc bạn không có quyền xóa.");
+      if ((cur as unknown as Record<string, unknown>)[clear.unless]) clear = undefined;
+    }
+    if (clear ? !access.update : !access.delete) throw new ActionError("Bạn không có quyền xóa.");
     if (clear) {
       const { data, error } = await supabase.from(entity.table).update({ [clear.col]: null }).eq(pk, id).select(pk);
       if (error) throw error;

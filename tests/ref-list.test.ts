@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENTITIES } from "@/lib/entities/definitions";
 import { filterRefList, REF_LISTS, refListColumns, type RefList } from "@/lib/entities/ref-list";
 
-const loc = ENTITIES.locations;
+const loc = ENTITIES.delivery_places;
 const cols = refListColumns(loc);
 const KH = "10000000-0000-0000-0000-000000000001";
 const row = (o: Record<string, string>) => cols.map((c) => o[c] ?? null);

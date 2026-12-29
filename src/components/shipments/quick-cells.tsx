@@ -398,7 +398,7 @@ export function ShipmentDateCell({ r, field, display, editable }: { r: ShipmentL
 type RefField = "pickup_location_id" | "delivery_location_id" | "empty_return_location_id" | "offroute_return_location_id" | "vehicle_type_id" | "driver_id";
 const REF_META: Record<RefField, { refKey: string; label: string; clear: boolean; hint?: string }> = {
   pickup_location_id: { refKey: "locations", label: "Điểm nhận", clear: false, hint: "Đổi điểm nhận: hệ thống tìm lại bảng giá theo tuyến mới." },
-  delivery_location_id: { refKey: "locations", label: "Điểm giao", clear: false, hint: "Đổi điểm giao: hệ thống tìm lại bảng giá theo tuyến mới." },
+  delivery_location_id: { refKey: "delivery_places", label: "Điểm giao", clear: false, hint: "Đổi điểm giao: hệ thống tìm lại bảng giá theo tuyến mới." },
   empty_return_location_id: { refKey: "locations_depot", label: "Điểm hạ rỗng", clear: true },
   offroute_return_location_id: { refKey: "locations_depot", label: "Hạ rỗng trái tuyến", clear: true },
   vehicle_type_id: { refKey: "vehicle_types", label: "Loại xe", clear: true, hint: "Đổi loại xe: hệ thống tìm lại bảng giá." },

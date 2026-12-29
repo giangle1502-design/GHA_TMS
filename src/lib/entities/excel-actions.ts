@@ -158,9 +158,17 @@ async function referenceResolver(supabase: Awaited<ReturnType<typeof createClien
     if (!t) continue;
     const hasCode = t.fields.some((x) => x.key === "code");
     const cols = ["id", ...(hasCode ? ["code"] : []), ...t.labelCols.filter((c) => c !== "code")];
-    const { data } = await supabase.from(t.table).select([...new Set(cols)].join(",")).limit(5000);
+    // Supabase trả tối đa 1,000 dòng mỗi lần (danh mục địa điểm nhiều hơn): đọc từng trang
+    const data: Record<string, unknown>[] = [];
+    for (let p = 0; p < 10; p++) {
+      let q = supabase.from(t.table).select([...new Set(cols)].join(","));
+      for (const [k, v] of Object.entries(t.refExclude ?? {})) q = q.neq(k, v);
+      const { data: part } = await q.order("id").range(p * 1000, p * 1000 + 999);
+      data.push(...((part ?? []) as unknown as Record<string, unknown>[]));
+      if (!part || part.length < 1000) break;
+    }
     const m = new Map<string, string>();
-    for (const r of (data ?? []) as unknown as Record<string, unknown>[]) {
+    for (const r of data) {
       const id = String(r.id);
       if (hasCode && r.code) m.set(normalizeHeader(String(r.code)), id);
       const first = r[t.labelCols[0]];

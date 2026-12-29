@@ -1,19 +1,23 @@
 "use server";
 import { createClient } from "@/lib/supabase/server";
-import { missingColumn } from "@/lib/supabase/missing-column";
 import { requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { isUuid } from "./record";
 
-/** Mã giao hàng của điểm giao đang chọn. supported = false: CSDL chưa chạy SQL 9070 nên ẩn ô Mã giao hàng. */
-export async function deliveryCodeOf(locationId: string): Promise<ActionResult<{ supported: boolean; code: string | null; customerId: string | null }>> {
+/** Điểm giao đang chọn thuộc Địa điểm nào, đang mang mã gì, và Địa điểm đó có bao nhiêu mã giao hàng (GHA 9072) */
+export async function deliveryPlaceOf(locationId: string): Promise<ActionResult<{ base: string; code: string | null; codes: number }>> {
   return runAction(async () => {
     await requirePermission();
+    if (!isUuid(locationId)) return { base: "", code: null, codes: 0 };
     const supabase = await createClient();
-    const q = supabase.from("locations").select("delivery_code, customer_id");
-    const { data, error } = await (isUuid(locationId) ? q.eq("id", locationId) : q).limit(1);
-    if (missingColumn(error, "delivery_code")) return { supported: false, code: null, customerId: null };
+    const { data, error } = await supabase.from("locations").select("parent_location_id, delivery_code").eq("id", locationId).maybeSingle();
     if (error) throw error;
-    const r = isUuid(locationId) ? data?.[0] : undefined;
-    return { supported: true, code: r?.delivery_code ?? null, customerId: r?.customer_id ?? null };
+    const base = (data?.parent_location_id as string | null) ?? locationId;
+    const { count, error: e2 } = await supabase
+      .from("locations")
+      .select("id", { count: "exact", head: true })
+      .eq("parent_location_id", base)
+      .eq("status", "active");
+    if (e2) throw e2;
+    return { base, code: data?.delivery_code ?? null, codes: count ?? 0 };
   });
 }

@@ -5,6 +5,7 @@ import { isUuid } from "@/lib/entities/record";
 import type { TruckRateCard } from "@/lib/truck-rate";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { loadTableView } from "@/lib/entities/server";
+import { baseLocationId } from "@/lib/base-location";
 
 export type ContPriceOption = {
   id: string;
@@ -132,8 +133,10 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
     const size = r.trailer?.trailer_size && ["20", "40", "45"].includes(r.trailer.trailer_size) ? r.trailer.trailer_size : null;
     const isContainer = Boolean(r.container_no?.trim()) || r.vehicle?.vehicle_kind === "tractor";
 
+    // Chuyến giao theo Mã giao hàng: tuyến đường và bảng giá khớp theo Địa điểm chứa mã
+    const deliveryBase = await baseLocationId(supabase, r.delivery_location_id);
     const [routeRes, contRes, cardRes, plRes, zoneView] = await Promise.all([
-      supabase.from("routes").select("distance_km").eq("pickup_location_id", r.pickup_location_id).eq("delivery_location_id", r.delivery_location_id).maybeSingle(),
+      supabase.from("routes").select("distance_km").eq("pickup_location_id", r.pickup_location_id).eq("delivery_location_id", deliveryBase).maybeSingle(),
       customerId
         ? supabase
             .from("container_price_lists")
@@ -172,7 +175,7 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
     };
     const cont: ContPriceOption[] = ((contRes.data ?? []) as unknown as ContRaw[])
       .map(({ pickup, delivery, empty, ...c }) => {
-        const route = c.pickup_location_id === r.pickup_location_id && c.delivery_location_id === r.delivery_location_id;
+        const route = c.pickup_location_id === r.pickup_location_id && (c.delivery_location_id === r.delivery_location_id || c.delivery_location_id === deliveryBase);
         const emptyOk = (c.empty_return_location_id ?? null) === (r.empty_return_location_id ?? null);
         const sizeOk = !size || !c.container_size || c.container_size === size;
         return {

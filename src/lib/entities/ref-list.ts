@@ -16,6 +16,7 @@ export type RefPrefer = { col: string; value: string; label: string; otherLabel:
 export const REF_LISTS: Record<string, "may" | "phien"> = {
   locations: "may",
   locations_depot: "may",
+  delivery_places: "may",
   products: "may",
   vehicle_types: "may",
   vehicles_internal: "may",
