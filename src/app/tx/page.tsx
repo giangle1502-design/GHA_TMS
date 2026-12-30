@@ -24,6 +24,8 @@ const STATUS: Record<string, { label: string; variant: "warning" | "success" | "
   closed: { label: "Đã đóng", variant: "secondary" },
 };
 
+type ExtraPickup = { shipment_id: string; stop_no: number; name: string; address: string | null; contact: string | null; phone: string | null; maps_url: string | null; gate_instructions: string | null };
+
 type Trip = {
   shipment_id: string;
   shipment_code: string;
@@ -71,6 +73,8 @@ type Trip = {
   empty_return_address?: string | null;
   offroute_return_name?: string | null;
   offroute_return_address?: string | null;
+  /** Điểm nhận 2, 3... theo thứ tự chạy (SQL 9073) */
+  extra_pickups?: ExtraPickup[];
   /** Trả rỗng & cược cont (chuyến chở container, xe nội bộ) */
   container?: ContainerInfo | null;
   /** Hình thức giao (Pallet / Xá…) và hàng hóa của chuyến (9021) */
@@ -125,7 +129,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
   const me = token ? ((await supabase.rpc("driver_link_me", { p_token: token })).data as { plate: string; driver_name: string | null } | null) : null;
   if (!me) return <PlateForm />;
 
-  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes, ptRes, ptListRes] = await Promise.all([
+  const [{ data, error }, fin, cfg, flagRes, contRes, goodsRes, extraRes, ptRes, ptListRes, morePickRes] = await Promise.all([
     supabase.rpc("driver_link_trips", { p_token: token }),
     supabase.rpc("driver_link_categories", { p_token: token }),
     supabase.rpc("driver_app_settings"),
@@ -135,7 +139,10 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     supabase.rpc("driver_link_place_extras", { p_token: token }),
     supabase.rpc("driver_link_pass_through", { p_token: token }),
     supabase.rpc("driver_link_pass_through_list", { p_token: token }),
+    supabase.rpc("driver_link_extra_pickups", { p_token: token }),
   ]);
+  // Điểm nhận 2, 3... (CSDL chưa nâng cấp 9073 thì chỉ hiện điểm nhận chính)
+  const morePickups = (morePickRes.data ?? []) as ExtraPickup[];
   // Chuyến có tick "Có chi hộ" + loại chi phí chi hộ (CSDL chưa nâng cấp 9047 thì không cảnh báo)
   const pt = (ptRes.data ?? null) as { trips?: { shipment_id: string; entered: number }[]; categories?: string[] } | null;
   const ptTrips = new Map((pt?.trips ?? []).map((x) => [x.shipment_id, Number(x.entered ?? 0)]));
@@ -157,6 +164,7 @@ export default async function DriverHome({ searchParams }: { searchParams: Promi
     delivery_method: goods.get(t.shipment_id)?.delivery_method ?? null,
     goods: goods.get(t.shipment_id)?.items ?? [],
     ...(extras.get(t.shipment_id) ?? {}),
+    extra_pickups: morePickups.filter((x) => x.shipment_id === t.shipment_id).sort((a, b) => a.stop_no - b.stop_no),
     pass_through: ptTrips.has(t.shipment_id),
     pass_through_entered: ptTrips.get(t.shipment_id) ?? 0,
     shipment_id: t.shipment_id,
@@ -288,7 +296,7 @@ function groupMates(t: Trip, trips: Trip[]): Trip[] {
 type Stop = { key: string; label: string; name: string; address: string | null; contact: string | null; phone: string | null; maps: string | null; gate: string | null; tone?: "warn" };
 
 /**
- * Đủ các điểm của chuyến theo thứ tự chạy: Điểm nhận → Điểm giao → Điểm hạ rỗng (nếu có).
+ * Đủ các điểm của chuyến theo thứ tự chạy: Điểm nhận (1, 2...) → Điểm giao → Điểm hạ rỗng (nếu có).
  * Xe ghép nhiều đơn: thêm điểm nhận/giao/hạ rỗng của các đơn đi chung (bỏ điểm trùng).
  */
 function tripStops(t: Trip, group: Trip[] = []): Stop[] {
@@ -304,10 +312,13 @@ function tripStops(t: Trip, group: Trip[] = []): Stop[] {
     stops.push(st);
   };
   const numbered = (base: string, n: number) => (n > 1 ? `${base} ${stops.filter((x) => x.label.startsWith(base)).length + 1}` : base);
-  const nPick = new Set(all.map((x) => `${x.pickup_name}|${x.pickup_address}`)).size;
+  const nPick = new Set(all.flatMap((x) => [`${x.pickup_name}|${x.pickup_address ?? ""}`, ...(x.extra_pickups ?? []).map((e) => `${e.name}|${e.address ?? ""}`)])).size;
   const nDel = new Set(all.map((x) => `${x.delivery_name}|${x.delivery_address}`)).size;
-  for (const x of all)
+  for (const x of all) {
     push("p", { key: `p-${x.shipment_id}`, label: numbered("Điểm nhận", nPick) + (nPick > 1 ? tag(x) : ""), name: x.pickup_name, address: x.pickup_address, contact: x.pickup_contact, phone: x.pickup_phone, maps: x.pickup_maps_url, gate: x.pickup_gate_instructions });
+    for (const e of x.extra_pickups ?? [])
+      push("p", { key: `p-${x.shipment_id}-${e.stop_no}`, label: numbered("Điểm nhận", nPick) + tag(x), name: e.name, address: e.address, contact: e.contact, phone: e.phone, maps: e.maps_url, gate: e.gate_instructions });
+  }
   for (const x of all)
     push("d", { key: `d-${x.shipment_id}`, label: numbered("Điểm giao", nDel) + (nDel > 1 ? tag(x) : ""), name: x.delivery_name, address: x.delivery_address, contact: x.delivery_contact, phone: x.delivery_phone, maps: x.delivery_maps_url, gate: x.delivery_gate_instructions });
   for (const x of all) {

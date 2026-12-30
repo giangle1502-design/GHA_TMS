@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
 import { addDaysYMD, formatDate, startOfDayVN } from "@/lib/format";
 import { dispatchExtraColumns } from "@/lib/dispatch-columns";
+import { pickupChain } from "@/lib/freight-statement";
 import type { ShipmentListRow } from "@/lib/shipments";
 import {
   CONTAINER_FIELD_RE,
@@ -78,7 +79,7 @@ async function buildPlan(date: string): Promise<DayPlan> {
       customer: r.customer_code || r.customer_name || "",
       driver: r.driver_name ?? "",
       plate: r.plate_number ?? "",
-      pickup: val(r, pickKey) || r.pickup_name || "",
+      pickup: val(r, pickKey) || pickupChain(r),
       stuffing: val(r, stuffKey) || r.delivery_name || "",
       dropoff: val(r, dropKey) || r.empty_return_name || r.offroute_return_name || "",
       c20: size ? (size === 20 ? 1 : 0) : null,

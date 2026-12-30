@@ -129,13 +129,18 @@ export function deliveryWithCode(name: string | null | undefined, code: string |
   return n && c ? `${n} (${c})` : n;
 }
 
+/** Điểm nhận 1 → Điểm nhận 2 → ... (SQL 9073). Chuyến một điểm nhận thì chỉ tên điểm đó. */
+export function pickupChain(r: { pickup_name?: string | null; extra_pickup_names?: string | null }): string {
+  return [r.pickup_name?.trim(), r.extra_pickup_names?.trim()].filter(Boolean).join(" → ");
+}
+
 /** Trường bổ sung có tên "Số cont" được đưa vào mẫu mặc định ngay sau Ngày */
 /**
  * Tuyến đường trên bảng kê. Chuyến container lấy từ cảng (có Điểm hạ rỗng) nối thêm điểm hạ rỗng:
- * "Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng"; route_label từ CSDL đã kèm mã (SQL 9071). Chuyến không có điểm hạ rỗng giữ tuyến như cũ.
+ * "Điểm nhận (các điểm nhận) → Điểm giao (Mã giao hàng) → Điểm hạ rỗng"; route_label từ CSDL đã kèm mã (SQL 9071) và đủ các điểm nhận (SQL 9073). Chuyến không có điểm hạ rỗng giữ tuyến như cũ.
  */
-export function statementRouteLabel(r: { route_label?: string | null; pickup_name?: string | null; delivery_name?: string | null; delivery_code?: string | null; empty_return_name?: string | null }): string {
-  const base = r.route_label?.trim() || [r.pickup_name, deliveryWithCode(r.delivery_name, r.delivery_code)].filter(Boolean).join(" → ");
+export function statementRouteLabel(r: { route_label?: string | null; pickup_name?: string | null; extra_pickup_names?: string | null; delivery_name?: string | null; delivery_code?: string | null; empty_return_name?: string | null }): string {
+  const base = r.route_label?.trim() || [pickupChain(r), deliveryWithCode(r.delivery_name, r.delivery_code)].filter(Boolean).join(" → ");
   const er = r.empty_return_name?.trim();
   if (!er) return base;
   return base ? `${base} → ${er}` : er;

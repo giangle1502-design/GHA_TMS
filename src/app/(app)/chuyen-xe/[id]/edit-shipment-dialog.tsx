@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { DeliveryPointFields } from "@/components/entities/delivery-point-fields";
+import { ExtraPickupFields } from "@/components/entities/extra-pickup-fields";
 import { ReferenceSelect } from "@/components/entities/reference-select";
 import { updateShipmentCore } from "../actions";
 import { parseNumberVN } from "@/lib/entities/record";
@@ -23,6 +24,7 @@ export function EditShipmentDialog({ s, compact }: { s: ShipmentListRow; compact
     pickupDate: ymd(s.pickup_at),
     expectedDeliveryDate: ymd(s.expected_delivery_at),
     pickup: { id: s.pickup_location_id, label: s.pickup_name ?? "" },
+    morePickups: s.extra_pickup_ids ?? [],
     delivery: { id: s.delivery_location_id, label: s.delivery_name ?? "" },
     vtype: { id: s.vehicle_type_id ?? "", label: s.vehicle_type_name ?? "" },
     quantity: String(s.quantity ?? 1),
@@ -44,6 +46,7 @@ export function EditShipmentDialog({ s, compact }: { s: ShipmentListRow; compact
         pickupDate: v.pickupDate,
         expectedDeliveryDate: v.expectedDeliveryDate || null,
         pickupLocationId: v.pickup.id,
+        extraPickupIds: s.extra_pickup_ids?.length || v.morePickups.some(Boolean) ? v.morePickups.filter(Boolean) : undefined,
         deliveryLocationId: v.delivery.id,
         vehicleTypeId: v.vtype.id || null,
         quantity: num(v.quantity) ?? 0,
@@ -94,6 +97,7 @@ export function EditShipmentDialog({ s, compact }: { s: ShipmentListRow; compact
             <div className="space-y-1.5">
               <Label htmlFor="es-pickup">Điểm nhận *</Label>
               <ReferenceSelect id="es-pickup" refKey="locations" value={v.pickup.id} initialLabel={v.pickup.label} onChange={(id, label) => set({ pickup: { id, label } })} />
+              <ExtraPickupFields idPrefix="es-pickup" value={v.morePickups} onChange={(morePickups) => set({ morePickups })} />
             </div>
             <DeliveryPointFields
               idPrefix="es-delivery"

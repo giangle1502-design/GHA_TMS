@@ -16,6 +16,9 @@ export type ShipmentListRow = {
   expected_delivery_at: string | null;
   pickup_location_id: string;
   pickup_name: string | null;
+  /** Điểm nhận 2, 3... theo thứ tự chạy và tên nối bằng " → " (SQL 9073) */
+  extra_pickup_ids?: string[] | null;
+  extra_pickup_names?: string | null;
   delivery_location_id: string;
   delivery_name: string | null;
   /** Mã giao hàng của điểm giao (SQL 9071) */

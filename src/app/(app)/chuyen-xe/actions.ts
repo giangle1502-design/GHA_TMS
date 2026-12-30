@@ -5,7 +5,7 @@ import { z } from "zod";
 import { attachContainerNo } from "@/lib/shipment-container";
 import { createClient } from "@/lib/supabase/server";
 import { ActionError, requirePermission, runAction, type ActionResult } from "@/lib/auth/action";
-import { statementRouteLabel } from "@/lib/freight-statement";
+import { pickupChain, statementRouteLabel } from "@/lib/freight-statement";
 import { formatDate, todayVN } from "@/lib/format";
 import { isUuid, splitCustom, validateRecord } from "@/lib/entities/record";
 import { LOCKED_STATUSES, PRICING_UNITS, documentStatus, settlementStatus, shipmentStatus } from "@/lib/status";
@@ -175,6 +175,7 @@ export async function exportShipments(sp: Record<string, string | string[] | und
             ];
           }),
         ),
+        pickup_name: pickupChain(r),
         route_label: statementRouteLabel(r),
         pickup_at: formatDate(r.pickup_at),
         expected_delivery_at: r.expected_delivery_at ? formatDate(r.expected_delivery_at) : "",
@@ -241,6 +242,8 @@ const coreSchema = z
     pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Chọn ngày nhận hàng"),
     expectedDeliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     pickupLocationId: z.uuid("Chọn điểm nhận"),
+    /** Điểm nhận 2, 3... (SQL 9073); không gửi = giữ nguyên */
+    extraPickupIds: z.array(z.uuid()).max(9, "Mỗi chuyến tối đa 10 điểm nhận").optional(),
     deliveryLocationId: z.uuid("Chọn điểm giao"),
     vehicleTypeId: z.uuid().nullable(),
     quantity: z.number().positive("Số lượng phải lớn hơn 0").max(1_000_000),
@@ -251,6 +254,8 @@ const coreSchema = z
     notes: z.string().trim().max(1000).nullable(),
   })
   .refine((v) => v.pickupLocationId !== v.deliveryLocationId, { message: "Điểm nhận và điểm giao phải khác nhau" })
+  .refine((v) => !v.extraPickupIds?.includes(v.deliveryLocationId), { message: "Điểm nhận và điểm giao phải khác nhau" })
+  .refine((v) => new Set([v.pickupLocationId, ...(v.extraPickupIds ?? [])]).size === 1 + (v.extraPickupIds?.length ?? 0), { message: "Các điểm nhận bị trùng nhau. Chọn điểm khác hoặc bỏ bớt" })
   .refine((v) => !v.expectedDeliveryDate || v.expectedDeliveryDate >= v.pickupDate, { message: "Ngày giao dự kiến không được trước ngày nhận hàng" });
 
 /** Sửa thông tin chuyến tạo sai (ngày, điểm nhận/giao, loại xe, số lượng, giá, ghi chú) khi chuyến chưa đóng/hủy */
@@ -269,6 +274,7 @@ export async function updateShipmentCore(input: z.input<typeof coreSchema>): Pro
       pickup_at: `${d.pickupDate}T00:00:00+07:00`,
       expected_delivery_at: d.expectedDeliveryDate ? `${d.expectedDeliveryDate}T23:59:59+07:00` : null,
       pickup_location_id: d.pickupLocationId,
+      ...(d.extraPickupIds === undefined ? {} : { extra_pickup_ids: d.extraPickupIds }),
       delivery_location_id: d.deliveryLocationId,
       vehicle_type_id: d.vehicleTypeId,
       quantity: d.quantity,

@@ -124,6 +124,9 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
   const loadingIds = new Set(loadingRes.error ? [] : ((loadingRes.data ?? []) as { id: string; requires_loading: boolean }[]).filter((r) => r.requires_loading).map((r) => r.id));
   const ptRes = await sb.from("shipments").select("id, requires_pass_through").eq("order_id", id);
   const ptIds = new Set(ptRes.error ? [] : ((ptRes.data ?? []) as { id: string; requires_pass_through: boolean }[]).filter((r) => r.requires_pass_through).map((r) => r.id));
+  // Điểm nhận 2, 3... (SQL 9073): CSDL chưa nâng cấp thì coi như chỉ một điểm nhận
+  const morePickRes = await sb.from("shipments").select("id, extra_pickup_ids").eq("order_id", id);
+  const morePick = new Map(morePickRes.error ? [] : ((morePickRes.data ?? []) as { id: string; extra_pickup_ids: string[] | null }[]).map((r) => [r.id, r.extra_pickup_ids ?? []]));
   // CSDL chưa nâng cấp 0054 (chưa có cột pod_photo_required): đọc lại không có cột này, coi như bắt buộc chụp
   let shipData = shipRes.data as unknown[] | null;
   if (shipRes.error && missingColumn(shipRes.error, "pod_photo_required")) {
@@ -186,6 +189,7 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
     pickupDate: ymd(s.pickup_at),
     expectedDeliveryDate: ymd(s.expected_delivery_at),
     pickupLocationId: s.pickup_location_id,
+    extraPickupIds: morePick.get(s.id) ?? [],
     deliveryLocationId: s.delivery_location_id,
     emptyReturnLocationId: s.empty_return_location_id ?? "",
     offrouteReturnLocationId: s.offroute_return_location_id ?? "",

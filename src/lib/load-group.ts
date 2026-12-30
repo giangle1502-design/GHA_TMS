@@ -2,7 +2,7 @@
 // shipments.load_group_id (SQL 9032, 9035). Điều phối, Quản lý chuyến, bảng kê gộp các chuyến này thành 1 dòng.
 // Dùng chung cho máy chủ và trình duyệt nên KHÔNG đặt "use client" / "server-only" ở đây.
 import type { ShipmentListRow } from "@/lib/shipments";
-import { deliveryWithCode, statementRouteLabel, type StatementColumn, type StatementRow } from "@/lib/freight-statement";
+import { deliveryWithCode, pickupChain, statementRouteLabel, type StatementColumn, type StatementRow } from "@/lib/freight-statement";
 
 /** Dòng trên bảng: dòng gộp có group_rows = các chuyến trong nhóm (chuyến đầu là chuyến đại diện) */
 export type GroupedShipmentRow = ShipmentListRow & { group_rows?: ShipmentListRow[] };
@@ -60,6 +60,11 @@ export function distinctValues<T>(list: T[], get: (r: T) => unknown): string[] {
 /** Điểm giao kèm Mã giao hàng; dòng ghép chung xe nối các điểm khác nhau của nhóm */
 export function rowDeliveryLabel(r: GroupedShipmentRow): string {
   return distinctValues(r.group_rows ?? [r], (m) => deliveryWithCode(m.delivery_name, m.delivery_code)).join(" + ");
+}
+
+/** Các điểm nhận theo thứ tự chạy "Điểm nhận 1 → Điểm nhận 2"; dòng ghép chung xe nối các điểm khác nhau của nhóm */
+export function rowPickupLabel(r: GroupedShipmentRow): string {
+  return distinctValues(r.group_rows ?? [r], (m) => pickupChain(m)).join(" + ");
 }
 
 /** Tuyến đường "Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng"; dòng ghép chung xe nối tuyến của từng chuyến */
