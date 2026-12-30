@@ -52,7 +52,7 @@ import { CancelDialog, DeleteCancelledButton, PurgeShipmentButton, RestoreShipme
 import { ResubmitTripButton, TripApprovalButtons } from "./trip-approval";
 import { DriverInfoButton } from "./driver-info-button";
 import { GroupCodes, LoadGroupButton, PerTrip } from "./load-group-button";
-import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, rowMembers, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, rowMembers, rowPickupLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type SortVal = string | number | null | undefined;
 type Col = {
@@ -90,15 +90,19 @@ function RouteLeg({ name, title }: { name: string; title: string }) {
 }
 
 /**
- * Ô Tuyến đường: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
+ * Ô Tuyến đường: các Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (không có điểm hạ rỗng thì bỏ qua),
  * kèm Hạ hàng (trường "Điểm hạ hàng" nếu có) và Hạ rỗng trái tuyến
  */
 function routeCell(r: ShipmentListRow, dropOff?: string, editDelivery = false) {
   return (
       <>
-        <div className="truncate" title={r.pickup_name ? `Điểm nhận: ${r.pickup_name}` : undefined}>
-          {r.pickup_name}
+        <div className="truncate" title={r.pickup_name ? `Điểm nhận: ${rowPickupLabel(r)}` : undefined}>
+          {rowMembers(r).length === 1 ? r.pickup_name : rowPickupLabel(r)}
         </div>
+        {/* Điểm nhận 2, 3...: mỗi điểm một dòng (xe ghép nhiều đơn thì đã nối ở dòng đầu) */}
+        {rowMembers(r).length === 1 && r.extra_pickup_names
+          ? r.extra_pickup_names.split(" → ").map((name, i) => <RouteLeg key={i} name={name} title={`Điểm nhận ${i + 2}`} />)
+          : null}
         {r.delivery_name && editDelivery ? (
           <div className="flex items-start gap-1">
             <ArrowRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
@@ -126,7 +130,7 @@ function routeCell(r: ShipmentListRow, dropOff?: string, editDelivery = false) {
 
 /** Tuyến đường dạng một dòng: Điểm nhận → Điểm giao (Mã giao hàng) → Điểm hạ rỗng (bỏ điểm trống) */
 function routeLine(r: ShipmentListRow) {
-  return [r.pickup_name, rowDeliveryLabel(r), r.empty_return_name].filter(Boolean).join(" → ");
+  return [rowPickupLabel(r), rowDeliveryLabel(r), r.empty_return_name].filter(Boolean).join(" → ");
 }
 
 /** Ô Tuyến đường dạng chữ cho Excel */
@@ -246,7 +250,7 @@ const BASE_COLS: Col[] = [
     render: (r) => routeCell(r),
     renderEdit: (r) => routeCell(r, undefined, true),
   },
-  { key: "pickup_name", label: "Điểm nhận", width: 170, defaultHidden: true, sort: (r) => r.pickup_name, render: (r) => <div className="truncate">{r.pickup_name}</div> },
+  { key: "pickup_name", label: "Điểm nhận", width: 170, defaultHidden: true, sort: (r) => r.pickup_name, text: (r) => rowPickupLabel(r), render: (r) => <div className="truncate">{rowPickupLabel(r)}</div> },
   { key: "delivery_name", label: "Điểm giao", width: 170, defaultHidden: true, sort: (r) => r.delivery_name, render: (r) => <div className="truncate">{r.delivery_name}</div> },
   { key: "empty_return_name", label: "Điểm hạ rỗng", width: 160, defaultHidden: true, sort: (r) => r.empty_return_name, render: (r) => <div className="truncate">{r.empty_return_name}</div> },
   {

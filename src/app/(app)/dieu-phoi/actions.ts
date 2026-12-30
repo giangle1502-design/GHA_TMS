@@ -7,6 +7,7 @@ import { lastDayOfMonth, loadTrips, tripDay } from "@/lib/trip-counts";
 import { ActionError, requirePermission, runAction, toUserMessage, type ActionResult } from "@/lib/auth/action";
 import { loadCustomFields, visibleCustomRows } from "@/lib/entities/server";
 import { assertActiveRefs } from "@/lib/entities/active-check";
+import { missingColumn } from "@/lib/supabase/missing-column";
 import { baseLocationId } from "@/lib/base-location";
 import { splitPlateFromDriver } from "@/lib/plate-in-driver";
 import { compactUpper, moduleCustomFields, parseNumberVN, splitCustom, validateRecord } from "@/lib/entities/record";
@@ -179,6 +180,8 @@ const shipmentBase = z.object({
   expectedDeliveryAt: dateTime.optional().or(z.literal("").transform(() => undefined)),
   pickupLocationId: uuid,
   deliveryLocationId: uuid,
+  /** Điểm nhận 2, 3... theo thứ tự chạy (SQL 9073); không gửi = giữ nguyên */
+  extraPickupIds: z.array(uuid).max(9, "Mỗi chuyến tối đa 10 điểm nhận").optional(),
   emptyReturnLocationId: optUuid,
   offrouteReturnLocationId: optUuid,
   tripOrder: z.number().int().min(1, "Thứ tự chuyến từ 1 đến 99").max(99, "Thứ tự chuyến từ 1 đến 99").nullable().optional(),
@@ -212,8 +215,12 @@ const shipmentBase = z.object({
   vehicleDayOrder: dayOrder.nullable().optional(),
 });
 type ShipmentInput = z.infer<typeof shipmentBase>;
-const checkShipment = <T extends z.ZodType<Pick<ShipmentInput, "pickupAt" | "expectedDeliveryAt" | "pickupLocationId" | "deliveryLocationId">>>(schema: T) =>
+const checkShipment = <T extends z.ZodType<Pick<ShipmentInput, "pickupAt" | "expectedDeliveryAt" | "pickupLocationId" | "extraPickupIds" | "deliveryLocationId">>>(schema: T) =>
   schema
+    .refine((s) => !s.extraPickupIds?.includes(s.deliveryLocationId), { message: "Điểm nhận và điểm giao phải khác nhau" })
+    .refine((s) => new Set([s.pickupLocationId, ...(s.extraPickupIds ?? [])]).size === 1 + (s.extraPickupIds?.length ?? 0), {
+      message: "Các điểm nhận bị trùng nhau. Chọn điểm khác hoặc bỏ bớt",
+    })
     .refine((s) => s.pickupLocationId !== s.deliveryLocationId, {
       message: "Điểm nhận và điểm giao phải khác nhau",
     })
@@ -292,6 +299,13 @@ async function insertShipments(
     if (!s.containerNo || !created.shipments[i]) continue;
     const r = await supabase.from("shipments").update({ container_no: s.containerNo }).eq("id", created.shipments[i].id);
     if (r.error) created.itemsError = `Chưa lưu được số cont của chuyến ${created.shipments[i].shipment_code}: ${toUserMessage(r.error)}. Sửa ở cột Số cont trên bảng Điều phối.`;
+  }
+  // Điểm nhận 2, 3... (SQL 9073)
+  for (const [i, s] of list.entries()) {
+    if (!s.extraPickupIds?.length || !created.shipments[i]) continue;
+    const r = await supabase.from("shipments").update({ extra_pickup_ids: s.extraPickupIds }).eq("id", created.shipments[i].id);
+    if (r.error)
+      created.itemsError = `Chưa lưu được các điểm nhận thêm của chuyến ${created.shipments[i].shipment_code}: ${toUserMessage(r.error)}. ${missingColumn(r.error, "extra_pickup_ids") ? "Cần chạy SQL 9073 trên Supabase rồi sửa đơn chọn lại." : "Mở Sửa đơn để chọn lại."}`;
   }
   // Nhà xe 3PL chỉ định (chưa có số xe vẫn lưu, số xe nhập sau)
   for (const [i, s] of list.entries()) {
@@ -825,8 +839,8 @@ export type VehicleDayTrip = {
   shipment_code: string;
   pickup_at: string;
   expected_delivery_at: string | null;
-  pickup_name: string | null;
-  delivery_name: string | null;
+  /** Điểm nhận (các điểm nhận) → Điểm giao (mã) */
+  route_label: string | null;
   customer_name: string | null;
   driver_name: string | null;
   status: string;
@@ -849,7 +863,7 @@ export async function vehicleTripsOnDay(input: z.input<typeof dayTripsSchema>): 
     const supabase = await createClient();
     let q = supabase
       .from("shipment_list")
-      .select("id, shipment_code, pickup_at, expected_delivery_at, pickup_name, delivery_name, customer_name, driver_name, status, vehicle_day_order")
+      .select("id, shipment_code, pickup_at, expected_delivery_at, route_label, customer_name, driver_name, status, vehicle_day_order")
       .eq("vehicle_id", p.data.vehicleId)
       .neq("status", "cancelled")
       .lt("pickup_at", startOfDayVN(addDaysYMD(p.data.day, 1)))
@@ -1249,6 +1263,7 @@ export async function updateOrderFull(
           expected_delivery_at: s.expectedDeliveryAt ? new Date(s.expectedDeliveryAt).toISOString() : null,
           pickup_location_id: s.pickupLocationId,
           delivery_location_id: s.deliveryLocationId,
+          ...(s.extraPickupIds === undefined ? {} : { extra_pickup_ids: s.extraPickupIds }),
           empty_return_location_id: s.emptyReturnLocationId ?? null,
           offroute_return_location_id: s.offrouteReturnLocationId ?? null,
           trip_order: s.tripOrder ?? null,

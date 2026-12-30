@@ -131,7 +131,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     (r) =>
       (!f.kh || r.customer_id === f.kh) &&
       (!f.pl || (f.pl === "3pl" ? Boolean(r.carrier_supplier_id) : f.pl === "noi-bo" ? !r.carrier_supplier_id : r.carrier_supplier_id === f.pl)) &&
-      (!term || [r.shipment_code, r.order_code, r.customer_name, r.pickup_name, r.delivery_name, r.notes, r.container_no, r.container_order_no].some((v) => v?.toLowerCase().includes(term))),
+      (!term || [r.shipment_code, r.order_code, r.customer_name, r.route_label, r.pickup_name, r.delivery_name, r.notes, r.container_no, r.container_order_no].some((v) => v?.toLowerCase().includes(term))),
   );
   // Chuyến đã giao (chờ quyết toán, đã đóng) không còn việc điều phối: ẩn khỏi danh sách mặc định, xem ở tab trạng thái
   const DONE = ["driver_completed", "closed"];

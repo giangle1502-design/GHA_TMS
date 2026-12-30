@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadGroupCandidates, mergeLoadGroups, mergeStatementGroups } from "@/lib/load-group";
+import { loadGroupCandidates, mergeLoadGroups, mergeStatementGroups, rowPickupLabel, rowRouteLabel } from "@/lib/load-group";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { BASE_STATEMENT_COLUMNS, type StatementRow } from "@/lib/freight-statement";
 
@@ -107,5 +107,23 @@ describe("cước xe ghép theo mã chuyến", () => {
     expect(row.transport_fee).toBe(2_200_000);
     const [old] = mergeLoadGroups([a, trip("2", "SNOV-0050", "SHP-2", 2_500_000, "g")]);
     expect(tripPriced(old)).toBe(false);
+  });
+});
+
+describe("nhiều điểm nhận (SQL 9073)", () => {
+  const base = { id: "a", shipment_code: "S1", pickup_name: "Kho A", delivery_name: "Kho VAP", delivery_code: "VAP-01", empty_return_name: "Depot" } as unknown as ShipmentListRow;
+  it("nối đủ các điểm nhận theo thứ tự chạy", () => {
+    const r = { ...base, extra_pickup_names: "Kho B → Kho C", route_label: "Kho A → Kho B → Kho C → Kho VAP (VAP-01)" };
+    expect(rowPickupLabel(r)).toBe("Kho A → Kho B → Kho C");
+    expect(rowRouteLabel(r)).toBe("Kho A → Kho B → Kho C → Kho VAP (VAP-01) → Depot");
+    expect(rowRouteLabel({ ...r, route_label: null })).toBe("Kho A → Kho B → Kho C → Kho VAP (VAP-01) → Depot");
+  });
+  it("một điểm nhận hoặc CSDL chưa nâng cấp: như cũ", () => {
+    expect(rowPickupLabel(base)).toBe("Kho A");
+    expect(rowPickupLabel({ ...base, extra_pickup_names: null })).toBe("Kho A");
+  });
+  it("xe ghép: nối điểm nhận của từng đơn", () => {
+    const b = { ...base, id: "b", extra_pickup_names: "Kho B" };
+    expect(rowPickupLabel({ ...base, group_rows: [base, b] })).toBe("Kho A + Kho A → Kho B");
   });
 });

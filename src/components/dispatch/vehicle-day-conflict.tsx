@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { formatDate } from "@/lib/format";
@@ -148,7 +148,7 @@ export function VehicleDayConflict({
                 {t.expected_delivery_at && formatDate(t.expected_delivery_at) !== formatDate(t.pickup_at) ? ` → ${formatDate(t.expected_delivery_at)}` : ""}
               </span>
               <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
-                {t.pickup_name} <ArrowRight className="size-3 shrink-0" /> {t.delivery_name}
+                {t.route_label}
               </span>
               {t.driver_name ? <span className="text-muted-foreground">· {t.driver_name}</span> : null}
               <StatusBadge status={t.status} />

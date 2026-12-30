@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { DeliveryPointFields } from "@/components/entities/delivery-point-fields";
+import { ExtraPickupFields } from "@/components/entities/extra-pickup-fields";
 import { ReferenceSelect } from "@/components/entities/reference-select";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
 import { VehicleDayConflict, type VehicleDayState } from "@/components/dispatch/vehicle-day-conflict";
@@ -40,6 +41,10 @@ type Row = {
   pickupAt: string; // ngày nhận hàng YYYY-MM-DD (giờ không biết trước nên không nhập)
   expectedDeliveryAt: string;
   pickupLocationId: string;
+  /** Điểm nhận 2, 3... theo thứ tự chạy (SQL 9073) */
+  extraPickupIds: string[];
+  /** Lúc mở form sửa đã có điểm nhận thêm (bỏ hết vẫn phải gửi máy chủ) */
+  extraPickupsOrig?: boolean;
   deliveryLocationId: string;
   /** Điểm hạ rỗng, điểm hạ rỗng trái tuyến (không bắt buộc) */
   emptyReturnLocationId: string;
@@ -116,6 +121,7 @@ export type EditShipmentInit = {
   pickupDate: string;
   expectedDeliveryDate: string;
   pickupLocationId: string;
+  extraPickupIds?: string[];
   deliveryLocationId: string;
   emptyReturnLocationId: string;
   offrouteReturnLocationId: string;
@@ -177,6 +183,7 @@ const newRow = (from?: Row, pod = true): Row => ({
   pickupAt: from?.pickupAt ?? todayVN(),
   expectedDeliveryAt: from?.expectedDeliveryAt ?? "",
   pickupLocationId: from?.pickupLocationId ?? "",
+  extraPickupIds: from?.extraPickupIds ?? [],
   deliveryLocationId: from?.deliveryLocationId ?? "",
   emptyReturnLocationId: from?.emptyReturnLocationId ?? "",
   offrouteReturnLocationId: from?.offrouteReturnLocationId ?? "",
@@ -211,6 +218,8 @@ const rowFromShipment = (s: EditShipmentInit, generalKeys: string[], priceKeys: 
   pickupAt: s.pickupDate,
   expectedDeliveryAt: s.expectedDeliveryDate,
   pickupLocationId: s.pickupLocationId,
+  extraPickupIds: s.extraPickupIds ?? [],
+  extraPickupsOrig: Boolean(s.extraPickupIds?.length),
   deliveryLocationId: s.deliveryLocationId,
   emptyReturnLocationId: s.emptyReturnLocationId,
   offrouteReturnLocationId: s.offrouteReturnLocationId,
@@ -388,6 +397,7 @@ export function OrderForm({
     pickupAt: startIso(s.pickupAt),
     expectedDeliveryAt: endIso(s.expectedDeliveryAt),
     pickupLocationId: s.pickupLocationId,
+    extraPickupIds: s.extraPickupsOrig || s.extraPickupIds.some(Boolean) ? s.extraPickupIds.filter(Boolean) : undefined,
     deliveryLocationId: s.deliveryLocationId,
     emptyReturnLocationId: s.emptyReturnLocationId,
     offrouteReturnLocationId: s.offrouteReturnLocationId,
@@ -1047,6 +1057,7 @@ function ShipmentEditor({
                     )}
                   </div>
                 ) : null}
+                <ExtraPickupFields idPrefix={id("pickup")} value={row.extraPickupIds} onChange={(extraPickupIds) => onChange({ extraPickupIds })} />
               </div>
             ),
             delivery_location_id: (

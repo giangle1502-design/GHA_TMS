@@ -49,7 +49,7 @@ import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-but
 import { isGhaYard } from "@/lib/delivery-note";
 import { PricePickButton, QuickFreightButton } from "@/components/dispatch/quick-freight-dialog";
 import { GroupCodes, LoadGroupButton, PerTrip } from "@/components/dispatch/load-group-button";
-import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, rowMembers, rowRouteLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
+import { distinctValues, groupHead, loadGroupCandidates, mergeLoadGroups, rowDeliveryLabel, rowMembers, rowPickupLabel, rowRouteLabel, tripPriced, type GroupedShipmentRow } from "@/lib/load-group";
 
 type Col = {
   key: string;
@@ -116,7 +116,7 @@ const COLS: Col[] = [
     render: (r) => <span title={r.customer_name ?? undefined}>{r.customer_code ?? r.customer_name}</span>,
   },
   { key: "customer_name", label: "Khách hàng", width: 180, defaultHidden: true, render: (r) => r.customer_name },
-  { key: "pickup_name", label: "Điểm nhận", width: 170, render: (r) => r.pickup_name },
+  { key: "pickup_name", label: "Điểm nhận", width: 170, render: (r) => rowPickupLabel(r) },
   { key: "delivery_name", label: "Điểm giao", width: 170, render: (r) => r.delivery_name },
   { key: "route_label", label: "Tuyến đường", width: 240, render: (r) => rowRouteLabel(r) },
   { key: "empty_return_name", label: "Điểm hạ rỗng", width: 160, render: (r) => r.empty_return_name },

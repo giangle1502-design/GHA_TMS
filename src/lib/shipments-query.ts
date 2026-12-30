@@ -52,7 +52,7 @@ export function applyShipmentFilters(query: any, f: ShipmentFilters, opts: { sta
   else if (f.pl === "noi-bo") q = q.is("carrier_supplier_id", null);
   else if (f.pl) q = q.eq("carrier_supplier_id", f.pl);
   if (f.q) {
-    const ors = ["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "pickup_name", "delivery_name", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`);
+    const ors = ["shipment_code", "order_code", "customer_name", "plate_number", "driver_name", "route_label", "plan_code", "empty_return_name", "offroute_return_name"].map((c) => `${c}.ilike.*${f.q}*`);
     // Chuyến khớp thêm theo cột không có trong view (ví dụ Số cont), tìm sẵn ở bảng shipments
     const qIds = opts.qIds ?? f.qIds;
     if (qIds?.length) ors.push(`id.in.(${qIds.join(",")})`);
