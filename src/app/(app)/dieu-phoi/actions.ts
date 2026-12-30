@@ -1920,6 +1920,57 @@ function moveToDay(oldIso: string | null, ymd: string, fallback: string) {
   return new Date(Date.parse(oldIso) + (Date.parse(startOfDayVN(ymd)) - Date.parse(startOfDayVN(oldDay)))).toISOString();
 }
 
+type QuickShipment = CurShipment & {
+  vehicle_type_id: string | null;
+  pickup_at: string;
+  expected_delivery_at: string | null;
+  quantity: number;
+  unit_price: number;
+  pricing_unit: string;
+  transport_orders: { customer_id: string } | { customer_id: string }[] | null;
+};
+
+/** Chuyến đổi điểm nhận / điểm giao / loại xe: tìm lại tuyến và bảng giá; không có bảng giá hoặc đã lập công nợ thì giữ giá cũ và báo lại */
+async function repriceRoute(
+  supabase: Sb,
+  c: QuickShipment,
+  next: { pickupLocationId: string; deliveryLocationId: string; vehicleTypeId?: string },
+  routeChanged: boolean,
+  keepPrice = false,
+): Promise<{ patch: Record<string, unknown>; note?: string }> {
+  if (next.pickupLocationId === next.deliveryLocationId) throw new ActionError("Điểm nhận và điểm giao phải khác nhau.");
+  const routeOnly = async (): Promise<Record<string, unknown>> => {
+    if (!routeChanged) return {};
+    const { data: r } = await supabase
+      .from("routes")
+      .select("id")
+      .eq("pickup_location_id", next.pickupLocationId)
+      .eq("delivery_location_id", await baseLocationId(supabase, next.deliveryLocationId))
+      .eq("is_active", true)
+      .maybeSingle();
+    return { route_id: r?.id ?? null };
+  };
+  const order = Array.isArray(c.transport_orders) ? c.transport_orders[0] : c.transport_orders;
+  if (c.receivable_id || !order || keepPrice) return { patch: await routeOnly(), note: c.receivable_id ? "Chuyến đã lập công nợ nên giữ nguyên giá." : undefined };
+  const s = {
+    pickupAt: c.pickup_at,
+    ...next,
+    quantity: Number(c.quantity),
+    unitPrice: Number(c.unit_price),
+    pricingUnit: (["trip", "km", "ton"].includes(c.pricing_unit) ? c.pricing_unit : "trip") as "trip" | "km" | "ton",
+    priceMode: "quote" as const,
+  } as z.infer<typeof editShipmentSchema>;
+  try {
+    const price = await pricePatch(supabase, order.customer_id, s, c);
+    if (!price.price_list_id) return { patch: { route_id: price.route_id ?? null }, note: "Chưa có bảng giá cho tuyến / loại xe mới, giữ nguyên giá cũ. Kiểm tra lại Đơn giá." };
+    const code = (price.pricing_snapshot as { price_list_code?: string })?.price_list_code ?? "";
+    return { patch: price, note: Number(price.unit_price) !== Number(c.unit_price) ? `Đã lấy lại giá theo bảng giá ${code}: ${Number(price.unit_price).toLocaleString("en-US")} đ.` : undefined };
+  } catch (e) {
+    if (!(e instanceof ActionError)) throw e;
+    return { patch: await routeOnly(), note: `Giữ nguyên giá cũ: ${e.message} Mở Sửa đơn để chọn bảng giá.` };
+  }
+}
+
 /**
  * Sửa một ô của chuyến ngay trên bảng: ngày nhận / giao dự kiến, điểm nhận / giao / hạ rỗng, loại xe, tài xế, đơn vị tính.
  * Đổi điểm nhận, điểm giao hoặc loại xe: tìm lại bảng giá như form Sửa đơn (chuyến chưa lập công nợ);
@@ -1942,15 +1993,7 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
       .maybeSingle();
     if (curErr) throw curErr;
     if (!row) throw new ActionError("Không tìm thấy chuyến.");
-    const c = row as unknown as CurShipment & {
-      vehicle_type_id: string | null;
-      pickup_at: string;
-      expected_delivery_at: string | null;
-      quantity: number;
-      unit_price: number;
-      pricing_unit: string;
-      transport_orders: { customer_id: string } | { customer_id: string }[] | null;
-    };
+    const c = row as unknown as QuickShipment;
     if (c.status === "cancelled") throw new ActionError("Chuyến đã hủy, không sửa được.");
     if (c.version !== d.version) throw new ActionError("Chuyến vừa được người khác sửa. Tải lại trang rồi thử lại.");
 
@@ -1998,54 +2041,10 @@ export async function quickEditShipment(input: QuickEditInput): Promise<ActionRe
         deliveryLocationId: d.field === "delivery_location_id" ? d.value : c.delivery_location_id,
         vehicleTypeId: d.field === "vehicle_type_id" ? d.value || undefined : (c.vehicle_type_id ?? undefined),
       };
-      if (next.pickupLocationId === next.deliveryLocationId) throw new ActionError("Điểm nhận và điểm giao phải khác nhau.");
       patch[d.field] = d.value || null;
-      const order = Array.isArray(c.transport_orders) ? c.transport_orders[0] : c.transport_orders;
-      if (c.receivable_id || !order) {
-        if (d.field !== "vehicle_type_id") {
-          const { data: r } = await supabase
-            .from("routes")
-            .select("id")
-            .eq("pickup_location_id", next.pickupLocationId)
-            .eq("delivery_location_id", await baseLocationId(supabase, next.deliveryLocationId))
-            .eq("is_active", true)
-            .maybeSingle();
-          patch.route_id = r?.id ?? null;
-        }
-        if (c.receivable_id) note = "Chuyến đã lập công nợ nên giữ nguyên giá.";
-      } else {
-        const s = {
-          pickupAt: c.pickup_at,
-          ...next,
-          quantity: Number(c.quantity),
-          unitPrice: Number(c.unit_price),
-          pricingUnit: (["trip", "km", "ton"].includes(c.pricing_unit) ? c.pricing_unit : "trip") as "trip" | "km" | "ton",
-          priceMode: "quote" as const,
-        } as z.infer<typeof editShipmentSchema>;
-        try {
-          const price = await pricePatch(supabase, order.customer_id, s, c);
-          if (price.price_list_id) {
-            Object.assign(patch, price);
-            note = Number(price.unit_price) !== Number(c.unit_price) ? `Đã lấy lại giá theo bảng giá ${(price.pricing_snapshot as { price_list_code?: string })?.price_list_code ?? ""}: ${Number(price.unit_price).toLocaleString("en-US")} đ.` : undefined;
-          } else {
-            patch.route_id = price.route_id ?? null;
-            note = "Chưa có bảng giá cho tuyến / loại xe mới, giữ nguyên giá cũ. Kiểm tra lại Đơn giá.";
-          }
-        } catch (e) {
-          if (!(e instanceof ActionError)) throw e;
-          note = `Giữ nguyên giá cũ: ${e.message} Mở Sửa đơn để chọn bảng giá.`;
-          if (d.field !== "vehicle_type_id") {
-            const { data: r } = await supabase
-              .from("routes")
-              .select("id")
-              .eq("pickup_location_id", next.pickupLocationId)
-              .eq("delivery_location_id", await baseLocationId(supabase, next.deliveryLocationId))
-              .eq("is_active", true)
-              .maybeSingle();
-            patch.route_id = r?.id ?? null;
-          }
-        }
-      }
+      const r = await repriceRoute(supabase, c, next, d.field !== "vehicle_type_id");
+      Object.assign(patch, r.patch);
+      note = r.note;
     }
     const { data, error } = await supabase.from("shipments").update(patch).eq("id", c.id).eq("version", c.version).select("id");
     if (error) throw error;
@@ -2084,5 +2083,77 @@ export async function setDeliveryCode(input: z.infer<typeof deliveryCodeSchema>)
     }
     revalidatePath("/dieu-phoi", "layout");
     revalidatePath("/chuyen-xe", "layout");
+  }, "Đã lưu.");
+}
+
+const routeEditSchema = z.object({
+  /** Các chuyến cùng tuyến của một dòng (xe ghép: nhiều chuyến) */
+  shipments: z.array(z.object({ id: uuid, version: z.number().int() })).min(1).max(20),
+  /** Chỉ gửi ô có đổi */
+  pickupLocationId: uuid.optional(),
+  extraPickupIds: z.array(uuid).max(9, "Mỗi chuyến tối đa 10 điểm nhận").optional(),
+  deliveryLocationId: uuid.optional(),
+  emptyReturnLocationId: uuid.or(z.literal("")).optional(),
+  offrouteReturnLocationId: uuid.or(z.literal("")).optional(),
+});
+
+/** Sửa cả tuyến đường của chuyến trong một hộp ở Quản lý chuyến: điểm nhận, điểm giao (mã giao hàng), điểm hạ rỗng */
+export async function updateShipmentRoute(input: z.input<typeof routeEditSchema>): Promise<ActionResult<{ note?: string }>> {
+  return runAction(async () => {
+    const p = routeEditSchema.safeParse(input);
+    if (!p.success) throw new ActionError(p.error.issues[0]?.message ?? "Dữ liệu không hợp lệ");
+    await requirePermission("shipments.update", "dispatch.update");
+    const d = p.data;
+    const supabase = await createClient();
+    const { data: rows, error } = await supabase
+      .from("shipments")
+      .select(
+        "id, shipment_code, status, version, receivable_id, load_group_id, driver_id, vehicle_id, pickup_location_id, delivery_location_id, vehicle_type_id, pickup_at, expected_delivery_at, quantity, unit_price, pricing_unit, fuel_support_base, pricing_snapshot, custom_fields, transport_orders(customer_id)",
+      )
+      .in("id", d.shipments.map((x) => x.id));
+    if (error) throw error;
+    const byId = new Map((rows as unknown as (QuickShipment & { load_group_id: string | null })[]).map((r) => [r.id, r]));
+    // Kiểm tra và tính đủ mọi chuyến trước, rồi mới ghi
+    const work: { c: QuickShipment; patch: Record<string, unknown> }[] = [];
+    const notes = new Set<string>();
+    for (const x of d.shipments) {
+      const c = byId.get(x.id);
+      if (!c) throw new ActionError("Không tìm thấy chuyến.");
+      if (c.status === "cancelled") throw new ActionError("Chuyến đã hủy, không sửa được.");
+      if (c.version !== x.version) throw new ActionError("Chuyến vừa được người khác sửa. Tải lại trang rồi thử lại.");
+      const patch: Record<string, unknown> = {};
+      const next = { pickupLocationId: d.pickupLocationId ?? c.pickup_location_id, deliveryLocationId: d.deliveryLocationId ?? c.delivery_location_id, vehicleTypeId: c.vehicle_type_id ?? undefined };
+      if (d.extraPickupIds) {
+        if (d.extraPickupIds.includes(next.deliveryLocationId)) throw new ActionError("Điểm nhận và điểm giao phải khác nhau.");
+        if (new Set([next.pickupLocationId, ...d.extraPickupIds]).size !== 1 + d.extraPickupIds.length) throw new ActionError("Các điểm nhận bị trùng nhau. Chọn điểm khác hoặc bỏ bớt.");
+        patch.extra_pickup_ids = d.extraPickupIds;
+      }
+      if (d.emptyReturnLocationId !== undefined) patch.empty_return_location_id = d.emptyReturnLocationId || null;
+      if (d.offrouteReturnLocationId !== undefined) patch.offroute_return_location_id = d.offrouteReturnLocationId || null;
+      if (next.pickupLocationId !== c.pickup_location_id || next.deliveryLocationId !== c.delivery_location_id) {
+        if (next.pickupLocationId === next.deliveryLocationId) throw new ActionError("Điểm nhận và điểm giao phải khác nhau.");
+        // Chỉ đổi mã giao hàng trong cùng địa điểm: tuyến và giá không đổi
+        const samePlace = next.pickupLocationId === c.pickup_location_id && (await baseLocationId(supabase, next.deliveryLocationId)) === (await baseLocationId(supabase, c.delivery_location_id));
+        if (!samePlace) {
+          // Xe ghép: cước nằm ở chuyến đầu, chuyến đi kèm (giá 0) không tự lấy thêm giá
+          const r = await repriceRoute(supabase, c, next, true, Boolean(c.load_group_id) && !Number(c.unit_price));
+          Object.assign(patch, r.patch);
+          if (r.note) notes.add(r.note);
+        }
+        patch.pickup_location_id = next.pickupLocationId;
+        patch.delivery_location_id = next.deliveryLocationId;
+      }
+      if (Object.keys(patch).length) work.push({ c, patch });
+    }
+    for (const { c, patch } of work) {
+      const { data, error: e } = await supabase.from("shipments").update(patch).eq("id", c.id).eq("version", c.version).select("id");
+      if (e && missingColumn(e, "extra_pickup_ids")) throw new ActionError("Chưa lưu được nhiều điểm nhận: cần chạy SQL 9073 trên Supabase trước.");
+      if (e) throw e;
+      if (!data?.length) throw new ActionError(`Chuyến ${c.shipment_code} vừa được người khác sửa hoặc bạn không có quyền sửa. Tải lại trang rồi thử lại.`);
+      revalidatePath(`/chuyen-xe/${c.id}`);
+    }
+    revalidatePath("/dieu-phoi", "layout");
+    revalidatePath("/chuyen-xe", "layout");
+    return { note: [...notes].join(" ") || undefined };
   }, "Đã lưu.");
 }

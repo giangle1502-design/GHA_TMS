@@ -504,7 +504,7 @@ export function DeliveryCodeCell({ ids, locationId, name, code, onSaved }: { ids
       where={{ parent_location_id: cur.base }}
       quickDefaults={{ parent_location_id: cur.base }}
       firstOption={cur.site !== null ? { value: cur.base, label: cur.site ? `Tại địa điểm – ${cur.site}` : "Tại địa điểm" } : undefined}
-      hint="Chỉ gồm các điểm giao của địa điểm này. Đổi sang địa điểm khác: sửa ở cột Điểm giao."
+      hint="Chỉ gồm các điểm giao của địa điểm này. Đổi sang địa điểm khác: sửa ở cột Điểm giao, hoặc bấm bút chì cạnh tuyến ở Quản lý chuyến xe."
       title={title}
       onPick={(id) =>
         start(async () => {
