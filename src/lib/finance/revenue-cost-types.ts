@@ -107,6 +107,13 @@ export type RcRow = {
     pass: number;
     other: number;
     loading: number;
+    /** Phí dịch vụ GHA giữ lại của nhà xe (SQL 9074): trừ vào số phải trả và chi phí tính lời/lỗ */
+    serviceFee: number;
+    /** Cước tính phí dịch vụ (cước gồm % dầu + phụ thu) */
+    serviceBase: number;
+    servicePct: number | null;
+    /** % sửa riêng cho chuyến (không theo mức chung của nhà xe) */
+    serviceManual: boolean;
     lock: { freight?: string; pass?: string; other?: string };
   };
   /** Chi hộ trả 3PL theo loại phí ("" = dòng chưa ghi loại phí) */

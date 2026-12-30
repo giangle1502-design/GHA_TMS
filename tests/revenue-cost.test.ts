@@ -38,7 +38,7 @@ const row = (p: Partial<RcRow> = {}): RcRow => ({
   c3Invoice: "",
   c3PassRef: "",
   c3HasPayable: false,
-  c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, lock: {} },
+  c3: { price: null, fuel: null, freight: 0, pass: 0, other: 0, loading: 0, serviceFee: 0, serviceBase: 0, servicePct: null, serviceManual: false, lock: {} },
   c3PassBy: {},
   passDiff: "",
   passDiffAmount: 0,
@@ -102,7 +102,7 @@ describe("Nhập doanh thu và chi phí", () => {
 
 describe("Xe thuê ngoài 3PL: tổng hợp theo nhà xe từ bảng Nhập doanh thu và chi phí", () => {
   it("gộp theo nhà xe, bỏ xe nội bộ và chuyến hủy, tính đã trả / còn nợ", () => {
-    const c3 = (freight: number, pass: number, other = 0, loading = 0) => ({ price: null, fuel: null, freight, pass, other, loading, lock: {} });
+    const c3 = (freight: number, pass: number, other = 0, loading = 0) => ({ price: null, fuel: null, freight, pass, other, loading, serviceFee: 0, serviceBase: 0, servicePct: null, serviceManual: false, lock: {} });
     const rows = [
       row({ id: "a", ids: ["a", "a2"], is3pl: true, carrierId: "n1", carrier: "Nhà xe 1", revenue: 5_000_000, profit: 1_000_000, c3: c3(3_000_000, 500_000, 0, 200_000) }),
       row({ id: "b", ids: ["b"], is3pl: true, carrierId: "n1", carrier: "Nhà xe 1", revenue: 2_000_000, profit: 2_000_000, passDiff: "lệch", c3: c3(0, 0) }),
@@ -112,5 +112,10 @@ describe("Xe thuê ngoài 3PL: tổng hợp theo nhà xe từ bảng Nhập doan
     const [s, ...rest] = summarizeByCarrier(rows, { a2: { amount: 3_500_000, paid: 1_000_000 } });
     expect(rest).toHaveLength(0);
     expect(s).toMatchObject({ id: "n1", trips: 2, revenue: 7_000_000, freight: 3_000_000, pass: 500_000, loading: 200_000, payable: 3_500_000, paid: 1_000_000, remaining: 2_500_000, noFreight: 1, passDiff: 1, profit: 3_000_000 });
+  });
+  it("phí dịch vụ 3PL trừ vào phải trả nhà xe", () => {
+    const c3 = { price: null, fuel: null, freight: 3_100_000, pass: 1_782_000, other: 0, loading: 0, serviceFee: 248_000, serviceBase: 3_100_000, servicePct: 8, serviceManual: false, lock: {} };
+    const [s] = summarizeByCarrier([row({ is3pl: true, carrierId: "n1", carrier: "Thế Bùi", c3 })], {});
+    expect(s).toMatchObject({ serviceFee: 248_000, payable: 4_634_000, remaining: 4_634_000 });
   });
 });

@@ -21,6 +21,7 @@ import { ShipmentFilterBar } from "@/app/(app)/chuyen-xe/filter-bar";
 import { RevenueCostGrid } from "@/app/(app)/bao-cao/nhap-thu-chi/revenue-cost-grid";
 import { RcLiveProvider } from "@/app/(app)/bao-cao/nhap-thu-chi/rc-live";
 import { CarrierKpis, CarrierSummary } from "./carrier-summary";
+import { ServiceFeeTab, type ServiceFeeRate } from "./service-fee-tab";
 import type { CarrierPaid } from "@/lib/finance/carrier-summary";
 
 export const metadata: Metadata = { title: "Xe thuê ngoài 3PL" };
@@ -38,7 +39,8 @@ type Row = {
 
 type SP = Record<string, string | string[] | undefined>;
 const MAX_ROWS = 2000;
-const RC_TABS = new Set(["tong-hop", "chuyen-3pl"]);
+const RC_TABS = new Set(["tong-hop", "chuyen-3pl", "phi-dich-vu"]);
+const VIEW_KEY: Record<string, string> = { "tong-hop": "carrier_rc_summary", "chuyen-3pl": "carrier_rc_entry", "phi-dich-vu": "carrier_service_fee" };
 
 export default async function Page({ searchParams }: { searchParams: Promise<SP> }) {
   const me = await requirePagePermission("reports.view", "receivables.view");
@@ -56,7 +58,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
     searchParams: sp,
     keep,
     tabs: [
-      ...(canRc ? [{ key: "tong-hop", label: "Tổng hợp theo nhà xe", custom: true }, { key: "chuyen-3pl", label: "Chi tiết chuyến 3PL", custom: true }] : []),
+      ...(canRc ? [{ key: "tong-hop", label: "Tổng hợp theo nhà xe", custom: true }, { key: "chuyen-3pl", label: "Chi tiết chuyến 3PL", custom: true }, { key: "phi-dich-vu", label: "Phí dịch vụ 3PL", custom: true }] : []),
       { key: "report_carrier_trips", label: "Công nợ từng chuyến" },
       { key: "report_carrier_by_supplier", label: "Công nợ theo tháng" },
     ],
@@ -91,15 +93,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
   if (active && RC_TABS.has(active)) {
     // Cùng nguồn với Báo cáo → Nhập doanh thu và chi phí: chuyến nhận hàng trong khoảng ngày, mỗi mã chuyến một dòng
     const qIds = f.q ? await shipmentIdsByContainer(supabase, f) : [];
-    const [listRes, view, carriers, plName] = await Promise.all([
+    const [listRes, view, carriers, plName, rates] = await Promise.all([
       applyShipmentFilters(supabase.from("shipment_list").select("*"), { ...f, tt: "" }, { qIds })
         .neq("status", "cancelled")
         .order("pickup_at")
         .order("shipment_code")
         .limit(MAX_ROWS),
-      loadTableView(supabase, active === "tong-hop" ? "carrier_rc_summary" : "carrier_rc_entry", me.id),
+      loadTableView(supabase, VIEW_KEY[active], me.id),
       carrierOptions(supabase, f),
       f.pl && f.pl !== "3pl" && f.pl !== "noi-bo" ? carrierName(supabase, f.pl) : Promise.resolve(""),
+      active === "phi-dich-vu" ? loadServiceFeeRates(supabase) : Promise.resolve(null),
     ]);
     if (listRes.error) throw listRes.error;
     const list = (listRes.data ?? []) as ShipmentListRow[];
@@ -132,8 +135,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
           <CardContent className="border-b px-4 py-2 text-xs text-muted-foreground">
             {active === "tong-hop" ? (
               <>
-                Số liệu tổng hợp từ bảng <b>Nhập doanh thu và chi phí</b> (chỉ chuyến xe thuê ngoài, nhận hàng {rangeText}), gộp theo nhà xe. <b>Phải trả nhà xe</b> = Cước trả 3PL + Chi hộ trả 3PL + Chi phí khác 3PL; bốc xếp để
+                Số liệu tổng hợp từ bảng <b>Nhập doanh thu và chi phí</b> (chỉ chuyến xe thuê ngoài, nhận hàng {rangeText}), gộp theo nhà xe. <b>Phải trả nhà xe</b> = Cước trả 3PL + Chi hộ trả 3PL + Chi phí khác 3PL − Phí dịch vụ GHA thu; bốc xếp để
                 riêng. Bấm một dòng để xem chi tiết chuyến của nhà xe đó.
+              </>
+            ) : active === "phi-dich-vu" ? (
+              <>
+                <b>Phí dịch vụ</b> = % × (cước trả 3PL gồm hỗ trợ dầu + phụ thu vé cảng, hạ rỗng xa, neo), không tính trên chi hộ, bốc xếp. Phí được trừ vào công nợ nhà xe, hiện trên Bảng kê 3PL, và <b>Lời / lỗ</b> tính theo số thực trả. Chuyến nhận hàng {rangeText}.
               </>
             ) : (
               <>
@@ -143,6 +150,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
           </CardContent>
           {active === "tong-hop" ? (
             <CarrierSummary paidBy={paidBy} view={view} detailBase={detailBase} rangeText={rangeText} fileTag={`${f.tu}_${f.den}`} />
+          ) : active === "phi-dich-vu" ? (
+            <ServiceFeeTab rates={rates} view={view} canEdit={canEdit} paidBy={paidBy} rangeText={rangeText} fileTag={`${f.tu}_${f.den}`} />
           ) : (
             <RevenueCostGrid
               tableKey="carrier_rc_entry"
@@ -193,6 +202,19 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
       </div>
     </>
   );
+}
+
+/** Mức % phí dịch vụ theo nhà xe; null = CSDL chưa chạy SQL 9074 */
+async function loadServiceFeeRates(supabase: Awaited<ReturnType<typeof createClient>>): Promise<ServiceFeeRate[] | null> {
+  const { data, error } = await supabase
+    .from("carrier_service_fee_rates")
+    .select("id, supplier_id, from_date, pct, note, supplier:suppliers(name)")
+    .order("from_date", { ascending: false })
+    .limit(1000);
+  if (error) return null;
+  return ((data ?? []) as unknown as { id: string; supplier_id: string; from_date: string; pct: number | string; note: string | null; supplier: { name: string } | null }[])
+    .map((r) => ({ id: r.id, supplierId: r.supplier_id, supplierName: r.supplier?.name ?? "", fromDate: r.from_date, pct: Number(r.pct), note: r.note ?? "" }))
+    .sort((a, b) => a.supplierName.localeCompare(b.supplierName, "vi") || b.fromDate.localeCompare(a.fromDate));
 }
 
 /** Công nợ phải trả nhà xe theo chuyến (đã trả) — đọc từng phần 200 chuyến, chạy song song */

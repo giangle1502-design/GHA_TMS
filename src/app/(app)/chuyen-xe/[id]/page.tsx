@@ -202,7 +202,7 @@ async function PageInner({ params, searchParams }: PageProps) {
       .eq("shipment_id", id)
       .order("released_at", { ascending: false }),
   ]);
-  const [carrierRes, payableRes, feeDocRes, sheetRes, lockRes, methodRes] = await Promise.all([
+  const [carrierRes, payableRes, feeDocRes, sheetRes, lockRes, methodRes, serviceRes] = await Promise.all([
     canSeeCarrier
       ? supabase.from("shipment_carrier_costs").select("*, supplier:suppliers(name), fee_type:fee_types(name, is_loading)").eq("shipment_id", id).order("line_no")
       : Promise.resolve({ data: [], error: null }),
@@ -217,7 +217,10 @@ async function PageInner({ params, searchParams }: PageProps) {
     supabase.rpc("shipment_edit_status", { p_shipment_id: id }),
     // Hình thức giao (9021; CSDL chưa nâng cấp thì không hiện)
     supabase.from("shipments").select("delivery_method").eq("id", id).maybeSingle(),
+    // Phí dịch vụ thu nhà xe 3PL (9074; CSDL chưa nâng cấp thì không hiện)
+    canSeeCarrier ? supabase.from("shipment_carrier_service_fees").select("pct, base_amount, amount").eq("shipment_id", id).maybeSingle() : Promise.resolve({ data: null, error: null }),
   ]);
+  const serviceFee = (serviceRes.data ?? null) as { pct: number; base_amount: number; amount: number } | null;
   const editRev = lockRes.error ? null : Number((lockRes.data as { rev?: number } | null)?.rev ?? 0);
   const sheetCount = sheetRes.count ?? 0;
   const feeDocs = new Map<string, number>();
@@ -302,7 +305,7 @@ async function PageInner({ params, searchParams }: PageProps) {
     const cost = own.reduce((a, c) => a + Number(c.amount), 0);
     const loading = own.filter((c) => c.fee_type?.is_loading).reduce((a, c) => a + Number(c.amount), 0);
     const recovered = fees.filter((f) => f.fee_kind === "pass_through" && f.fee_type?.is_loading).reduce((a, f) => a + Number(f.amount), 0);
-    return cost - Math.min(loading, recovered);
+    return cost - Math.min(loading, recovered) - Number(serviceFee?.amount ?? 0);
   })();
   // Chi phí chuyến đã duyệt cộng theo hạng mục
   const costLines = [...expenses.filter((e) => e.status === "approved").reduce((m, e) => m.set(e.category_name, (m.get(e.category_name) ?? 0) + Number(e.amount)), new Map<string, number>())]
@@ -667,6 +670,7 @@ async function PageInner({ params, searchParams }: PageProps) {
             supplierName={x.carrier?.name ?? x.vehicle?.supplier?.name ?? null}
             costs={carrierCosts}
             payable={carrierPayable}
+            serviceFee={serviceFee}
             loadingPayables={loadingPayables}
             loadingFeeTypes={loadingFeeTypes}
             loadingUnitPrice={loadingUnitPrice}

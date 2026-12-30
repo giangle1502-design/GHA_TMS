@@ -227,7 +227,7 @@ export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: str
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
 
-export const STATEMENT_CONFIG_VERSION = 7;
+export const STATEMENT_CONFIG_VERSION = 8;
 
 /** Một dòng của cột "Số hóa đơn": số HĐ của một loại phí (phí hạ, phí nâng, phí cược...) */
 export type FeeInvoiceRef = { feeName: string; ref: string };
@@ -329,6 +329,15 @@ function upgradeConfig(c: StatementConfig, catalog: StatementColumn[]): Statemen
     payColumns = payColumns.filter((k) => !freightFees.has(k));
     if (!cols.includes("freight_reason")) cols.splice(cols.indexOf("c_freight") + 1, 0, "freight_reason");
   }
+  if (c.v < 8 && cols.some((k) => k.startsWith("c_"))) {
+    // v8 (LE 30/12): phí dịch vụ GHA thu nhà xe (8%) hiện trước Tổng cộng và trừ vào Tổng tiền thanh toán.
+    // Nhà xe không thu phí thì cột không có trong danh mục nên tự ẩn.
+    if (!cols.includes("c_service_fee")) {
+      const at = [cols.indexOf("c_total"), cols.indexOf("notes")].find((i) => i >= 0) ?? cols.length;
+      cols.splice(at, 0, "c_service_pct", "c_service_fee");
+    }
+    if (!payColumns.includes("c_total") && !payColumns.includes("c_service_fee")) payColumns = [...payColumns, "c_service_fee"];
+  }
   return { ...c, columns: cols.slice(0, 60), payColumns, v: STATEMENT_CONFIG_VERSION };
 }
 
@@ -390,6 +399,9 @@ export const CARRIER_MONEY_COLUMNS: StatementColumn[] = [
   { key: "c_pass_through", label: "Phí chi hộ", kind: "money", group: "Chi phí trả 3PL", width: 13 },
   { key: "c_loading", label: "Phí bốc xếp", kind: "money", group: "Chi phí trả 3PL", width: 13 },
   { key: "c_other", label: "Chi phí khác", kind: "money", group: "Chi phí trả 3PL", width: 13 },
+  { key: "c_service_base", label: "Cước tính phí dịch vụ", kind: "money", group: "Chi phí trả 3PL", width: 14 },
+  { key: "c_service_pct", label: "% phí dịch vụ", kind: "percent", group: "Chi phí trả 3PL", width: 8 },
+  { key: "c_service_fee", label: "Trừ phí dịch vụ", kind: "money", group: "Chi phí trả 3PL", width: 13 },
   { key: "c_total", label: "Tổng cộng", kind: "money", group: "Chi phí trả 3PL", width: 15 },
   { key: "c_paid", label: "Đã trả", kind: "money", group: "Thanh toán 3PL", width: 14 },
   { key: "c_remaining", label: "Còn phải trả", kind: "money", group: "Thanh toán 3PL", width: 14 },
@@ -418,6 +430,8 @@ export const DEFAULT_CARRIER_COLUMNS = [
   "invoice_refs",
   "c_loading",
   "c_other",
+  "c_service_pct",
+  "c_service_fee",
   "c_total",
   "notes",
 ];
@@ -426,10 +440,11 @@ export function defaultCarrierStatementConfig(catalog: StatementColumn[]): State
   const cols = [...DEFAULT_CARRIER_COLUMNS];
   cols.splice(2, 0, contColumn(catalog));
   return statementConfigSchema.parse({
-    columns: cols.filter((k) => catalog.some((c) => c.key === k)),
+    // Giữ cột phí dịch vụ cả khi nhà xe đang xem không thu phí: mẫu lưu lại dùng được cho nhà xe có thu
+    columns: cols.filter((k) => k.startsWith("c_service_") || catalog.some((c) => c.key === k)),
     leftSign: "ĐẠI DIỆN NHÀ XE",
     rightSign: "ĐẠI DIỆN CÔNG TY GHA",
-    payColumns: ["c_freight", "c_pass_through", "c_loading", "c_other"],
+    payColumns: ["c_freight", "c_pass_through", "c_loading", "c_other", "c_service_fee"],
     v: STATEMENT_CONFIG_VERSION,
   });
 }

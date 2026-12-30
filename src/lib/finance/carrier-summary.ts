@@ -14,6 +14,8 @@ export type SumRow = {
   pass: number;
   other: number;
   loading: number;
+  /** Phí dịch vụ GHA giữ lại của nhà xe */
+  serviceFee: number;
   payable: number;
   paid: number;
   remaining: number;
@@ -43,6 +45,7 @@ export function summarizeByCarrier(rows: RcRow[], paidBy: CarrierPaid): SumRow[]
         pass: 0,
         other: 0,
         loading: 0,
+        serviceFee: 0,
         payable: 0,
         paid: 0,
         remaining: 0,
@@ -58,7 +61,8 @@ export function summarizeByCarrier(rows: RcRow[], paidBy: CarrierPaid): SumRow[]
     s.pass += r.c3.pass;
     s.other += r.c3.other;
     s.loading += r.c3.loading;
-    const payable = r.c3.freight + r.c3.pass + r.c3.other;
+    s.serviceFee += r.c3.serviceFee;
+    const payable = r.c3.freight + r.c3.pass + r.c3.other - r.c3.serviceFee;
     s.payable += payable;
     const p = r.ids.reduce((a, id) => a + (paidBy[id]?.paid ?? 0), 0);
     s.paid += p;
@@ -72,5 +76,5 @@ export function summarizeByCarrier(rows: RcRow[], paidBy: CarrierPaid): SumRow[]
   return [...m.values()].sort((a, b) => b.payable - a.payable || a.name.localeCompare(b.name, "vi"));
 }
 
-export const SUM_KEYS = ["trips", "revenue", "custPass", "freight", "pass", "other", "loading", "payable", "paid", "remaining", "noFreight", "passDiff", "passDiffAmount", "profit"] as const;
+export const SUM_KEYS = ["trips", "revenue", "custPass", "freight", "pass", "other", "loading", "serviceFee", "payable", "paid", "remaining", "noFreight", "passDiff", "passDiffAmount", "profit"] as const;
 

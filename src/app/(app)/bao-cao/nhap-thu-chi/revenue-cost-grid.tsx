@@ -258,6 +258,9 @@ export function RevenueCostGrid({
       calc("c3_freight", "Cước trả 3PL", "cost", "Tự tính từ Đơn giá 3PL và % dầu 3PL. Trừ vào lời/lỗ, tự lập công nợ phải trả nhà xe", (r) => r.c3.freight || null, {
         render: (r) => (r.is3pl ? money(r.c3.freight) : <Na />),
       }),
+      calc("c3_service", "Phí dịch vụ 3PL", "rev", "Phí dịch vụ GHA giữ lại của nhà xe: % × (cước gồm dầu + phụ thu). Trừ vào Chi phí nên Lời / lỗ tính theo số thực trả. Khai % ở Xe thuê ngoài 3PL → Phí dịch vụ 3PL", (r) => r.c3.serviceFee || null, {
+        render: (r) => (r.is3pl ? money(r.c3.serviceFee) : <Na />),
+      }),
       c3("c3_pass", "Chi hộ trả 3PL", "c3pass", "Nâng, hạ… nhà xe 3PL trả thay. Không trừ lời/lỗ vì đã thu lại khách"),
       // Chi hộ trả 3PL theo từng loại phí: để đối chiếu với từng phí chi hộ thu khách (bảng kê 3PL cũng tách theo loại phí)
       ...feeCols
@@ -294,7 +297,7 @@ export function RevenueCostGrid({
         render: (r) => (r.expPending ? `${money(r.expApproved) || "0"} (+${formatNumber(r.expPending)})` : money(r.expApproved)),
         defaultHidden: true,
       }),
-      calc("cost", "Chi phí", "sum", "Chi phí chuyến đã duyệt + cước, chi phí khác, bốc xếp trả 3PL", (r) => r.cost),
+      calc("cost", "Chi phí", "sum", "Chi phí chuyến đã duyệt + cước, chi phí khác, bốc xếp trả 3PL − phí dịch vụ thu nhà xe 3PL", (r) => r.cost),
       calc("profit", "Lời / lỗ", "sum", "Doanh thu trừ Chi phí (chưa trừ chi phí xe chia về theo tháng)", (r) => (r.hasRevenue || r.cost ? r.profit : null), {
         render: (r) => (r.hasRevenue || r.cost ? <span className={cn(r.profit < 0 && "font-medium text-destructive")}>{formatNumber(r.profit)}</span> : ""),
       }),
