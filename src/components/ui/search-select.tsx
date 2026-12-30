@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { Check, ChevronsUpDown, Search } from "lucide-react";
+import { Check, ChevronsUpDown, Plus, Search } from "lucide-react";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 
@@ -65,7 +65,21 @@ function assignRef<T>(ref: React.Ref<T> | undefined, el: T | null) {
  * Vẫn giữ một <select> thật (ẩn) để biểu mẫu, onChange, name, required, id hoạt động y như cũ;
  * danh sách và ô tìm hiện trong khung bật lên.
  */
-export function SearchSelect({ className, style, disabled, ...props }: React.ComponentProps<"select">) {
+export function SearchSelect({
+  className,
+  style,
+  disabled,
+  itemActions,
+  addLabel,
+  onAdd,
+  ...props
+}: React.ComponentProps<"select"> & {
+  /** Nút Sửa / Xóa cạnh từng mục trong danh sách; bấm vào thì danh sách tự đóng */
+  itemActions?: (o: { value: string; label: string }) => React.ReactNode;
+  /** Dòng "Thêm mới" cuối danh sách; onAdd nhận chữ đang gõ để tìm */
+  addLabel?: string;
+  onAdd?: (term: string) => void;
+}) {
   const selRef = React.useRef<HTMLSelectElement | null>(null);
   const btnRef = React.useRef<HTMLButtonElement | null>(null);
   const listRef = React.useRef<HTMLUListElement | null>(null);
@@ -274,12 +288,39 @@ export function SearchSelect({ className, style, disabled, ...props }: React.Com
                   )}
                 >
                   <Check className={cn("mt-0.5 size-4 shrink-0", selected ? "opacity-100" : "opacity-0")} />
-                  <span className="min-w-0 break-words">{o.label || " "}</span>
+                  <span className={cn("min-w-0 break-words", itemActions && "flex-1")}>{o.label || " "}</span>
+                  {itemActions ? (
+                    <span
+                      className="group/opt flex shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation(); // không chọn mục khi bấm Sửa / Xóa
+                        if ((e.target as Element).closest("button")) setOpen(false);
+                      }}
+                    >
+                      {itemActions(o)}
+                    </span>
+                  ) : null}
                 </li>
               </React.Fragment>
             );
           })}
         </ul>
+        {onAdd ? (
+          <div className="border-t p-1">
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-primary hover:bg-accent"
+              onKeyDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setOpen(false);
+                onAdd(q.trim());
+              }}
+            >
+              <Plus className="size-4 shrink-0" /> {addLabel ?? "Thêm mới"}
+              {q.trim() ? ` “${q.trim()}”` : ""}
+            </button>
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );
