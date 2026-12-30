@@ -1,13 +1,13 @@
 "use client";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { CheckCircle2, ClipboardPaste, FileSpreadsheet, ImageUp, Loader2, Plus, Save, Trash2, Upload, X } from "lucide-react";
+import { CheckCircle2, ClipboardPaste, FileSpreadsheet, ImageUp, Loader2, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
 import { ReferenceSelect } from "@/components/entities/reference-select";
 import { carrierValues, filterCostCont, readCostContFile, toTSV, type CarrierFilter, type SheetData } from "@/lib/cost-cont-import";
 import { EntityFormDialog } from "@/components/entities/entity-form-dialog";
-import { getEntityMeta } from "@/lib/entities/actions";
-import type { CustomFieldRow } from "@/lib/entities/types";
+import { invalidateRefs, loadMeta, type RefMeta } from "@/components/entities/ref-store";
+import { useRefItemActions } from "@/components/entities/ref-item-actions";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -55,8 +55,7 @@ type Pick = { id: string | null; how: "manual" | "alias" | "code" | "name" | "co
 type Role = "pickup" | "delivery";
 type Name = { kind: AliasKind; raw: string; key: string; rows: number; auto: MatchResult; roles: Set<Role> };
 const ENTITY_OF: Record<AliasKind, string> = { customer: "customers", location: "locations", product: "products" };
-type QuickMeta = { customRows: CustomFieldRow[]; canCreate: boolean };
-type EditField = "so_to_khai" | "so_phieu" | "ma_hang" | "so_luong" | "so_cont" | "so_xe" | "ngay_giao";
+type EditField = "so_to_khai" | "so_phieu" | "so_luong" | "so_cont" | "so_xe" | "ngay_giao";
 
 /** Ngày hôm nay + n ngày (YYYY-MM-DD, giờ máy người dùng) */
 function ymdOf(addDays: number): string {
@@ -76,11 +75,10 @@ function thisMonth(): { from: string; to: string } {
 }
 
 export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog }) {
-  /** Danh mục (tải lại sau khi người dùng bấm "Thêm mới") */
+  /** Danh mục (tải lại sau khi thêm / sửa / xóa tại chỗ) */
   const [catalog, setCatalog] = useState<PasteCatalog>(initialCatalog);
-  /** Ô "Thêm mới" đang mở: tên trong Excel cần thêm vào danh mục */
-  const [adding, setAdding] = useState<Name | null>(null);
-  const [quickMeta, setQuickMeta] = useState<Partial<Record<AliasKind, QuickMeta>>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [metas, setMetas] = useState<Partial<Record<AliasKind, RefMeta>>>({});
   const [text, setText] = useState("");
   const [map, setMap] = useState<ColumnMap>([]);
   const [headerRow, setHeaderRow] = useState<number | null>(null);
@@ -104,10 +102,12 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
   const [ocr, setOcr] = useState<{ busy: boolean; progress: number; error: string }>({ busy: false, progress: 0, error: "" });
   /** Điểm nhận / điểm giao chọn tay theo từng dòng: "dòng|pickup" → id địa điểm (ưu tiên hơn ghép theo tên) */
   const [rowLoc, setRowLoc] = useState<Map<string, string>>(new Map());
-  /** Bổ sung / sửa tay trên từng dòng (dòng thiếu thông tin): số tờ khai, mã hàng, số lượng, số cont, ngày giao */
+  /** Bổ sung / sửa tay trên từng dòng (dòng thiếu thông tin): số tờ khai, số lượng, số cont, ngày giao */
   const [rowEdit, setRowEdit] = useState<Map<number, Partial<Record<EditField, string>>>>(new Map());
   /** Khách hàng chọn tay trên từng dòng (chọn trong danh mục, không thêm tên trong file) */
   const [rowCust, setRowCust] = useState<Map<number, string>>(new Map());
+  /** Mã hàng chọn tay trên từng dòng */
+  const [rowProd, setRowProd] = useState<Map<number, string>>(new Map());
   /** Dòng đã bấm Xóa: bỏ khỏi danh sách, không tạo đơn (file Excel không đổi) */
   const [removed, setRemoved] = useState<Set<number>>(new Set());
   /** File Excel (sheet COST CONT) đã đọc + bộ lọc Nhà vận chuyển / ngày giao */
@@ -161,6 +161,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
   const resetRowEdits = () => {
     setRowEdit(new Map());
     setRowCust(new Map());
+    setRowProd(new Map());
   };
   const setRowField = (i: number, f: EditField, v: string) =>
     setRowEdit((m) => {
@@ -172,6 +173,13 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       if (f === "so_cont" && (fileRecords[i]?.so_cont ?? "") === v) delete cur.so_xe;
       const n = new Map(m);
       if (Object.keys(cur).length) n.set(i, cur);
+      else n.delete(i);
+      return n;
+    });
+  const setRowProduct = (i: number, id: string) =>
+    setRowProd((m) => {
+      const n = new Map(m);
+      if (id) n.set(i, id);
       else n.delete(i);
       return n;
     });
@@ -313,7 +321,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       const customer: Pick = custId ? { id: custId, how: "manual", candidates: [] } : pick("customer", r.phap_nhan);
       const pickup = withRowChoice(pickFrom("location", pickupNames(r)), rowLoc.get(`${i}|pickup`));
       const delivery = withRowChoice(pickFrom("location", deliveryNames(r), deliveryDisplay(r)), rowLoc.get(`${i}|delivery`));
-      const product = pick("product", r.ma_hang);
+      const prodId = rowProd.get(i);
+      const product: Pick = prodId ? { id: prodId, how: "manual", candidates: [] } : pick("product", r.ma_hang);
       const date = isoDate(r.ngay_giao);
       const cont = containerOf(r);
       // ảnh chụp hay đọc nhầm "24,750" thành "24.750": số lượng đọc từ ảnh có dạng 24.750 hiểu là hàng nghìn
@@ -326,6 +335,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       else if (!delivery.id) errors.push(`Chưa chọn điểm giao cho "${delivery.raw}"`);
       if (pickup.id && pickup.id === delivery.id) errors.push("Điểm lấy cont và điểm giao trùng nhau");
       if (r.ma_hang && !product.id) errors.push(`Chưa ghép mã hàng "${r.ma_hang}"`);
+      // Mã vừa thêm chưa có trong bản danh mục đang giữ: chờ tải xong để ghi đúng mã, tên hàng vào chuyến
+      if (product.id && product.id !== RAW_KEEP && !byId.has(product.id)) errors.push("Đang cập nhật mã hàng vừa chọn vào danh mục");
       if (sheet && date && (date < sheetFilter.from || date > sheetFilter.to)) errors.push(`Ngày giao ${dmy(date)} ngoài khoảng đã chọn (${rangeLabel(sheetFilter)}): không tạo`);
       if (!r.ngay_giao) errors.push(template === "theo_doi" ? "Thiếu Ngày giao" : "Thiếu Ngày");
       else if (!date) errors.push(`Ngày giao "${r.ngay_giao}" không đúng dạng dd/mm/yyyy`);
@@ -342,7 +353,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       }
       if (looksScientific(r.so_to_khai)) warnings.push("Số tờ khai bị Excel đổi dạng 1.08E+11: định dạng cột là Text rồi copy lại");
       // Dòng thiếu thông tin hoặc đã sửa tay: mở ô nhập ngay trên dòng để bổ sung
-      const editable = errors.length > 0 || rowEdit.has(i) || rowCust.has(i);
+      const editable = errors.length > 0 || rowEdit.has(i) || rowCust.has(i) || rowProd.has(i);
       return { i, r, customer, pickup, delivery, product, date, cont, qty, method: deliveryMethodOf(r), errors, warnings, group: "", editable };
     }).filter((x) => !removed.has(x.i));
     // Đánh số đơn: tự gợi ý theo nhóm, người dùng sửa được ô "Đơn" (cùng số = một đơn)
@@ -364,21 +375,21 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     return out.map((x) => ({ ...x, orderNo: no.get(x.i) ?? null }));
     // pick đọc manual + matchers
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter, rowEdit, rowCust, removed]);
+  }, [records, manual, matchers, existing, merge, skip, unsure, recordRows, map, orderNos, template, rowLoc, sheet, sheetFilter, rowEdit, rowCust, rowProd, removed, byId]);
 
   const errorCount = rows.filter((x) => x.errors.length).length;
   const chosen = rows.filter((x) => !x.errors.length && !skip.has(x.i));
   const orderCount = new Set(chosen.map((x) => x.group)).size;
   const unmatched = names.filter((n) => !pick(n.kind, n.raw).id).length;
 
-  // Quyền "Thêm mới" theo từng danh mục (lấy khi đã có tên cần ghép)
+  // Quyền thêm / sửa / xóa theo từng danh mục (lấy khi đã có tên cần ghép)
   const hasNames = names.length > 0;
   useEffect(() => {
     if (!hasNames) return;
     let alive = true;
     for (const kind of ["customer", "location", "product"] as AliasKind[]) {
-      void getEntityMeta(ENTITY_OF[kind]).then((r) => {
-        if (alive && r.ok && r.data) setQuickMeta((m) => ({ ...m, [kind]: { customRows: r.data!.customRows, canCreate: r.data!.access.create } }));
+      void loadMeta(ENTITY_OF[kind]).then((r) => {
+        if (alive && r) setMetas((m) => ({ ...m, [kind]: r }));
       });
     }
     return () => {
@@ -386,12 +397,30 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
     };
   }, [hasNames]);
 
-  /** Đã thêm mục mới vào danh mục: tải lại danh mục rồi chọn mục đó cho tên này */
-  const onAdded = async (n: Name, id: string) => {
-    const r = await loadPasteCatalog();
-    if (r.ok && r.data) setCatalog({ ...r.data, aliases: catalog.aliases });
-    setChoice(n, id);
-    toast.success("Đã thêm vào danh mục và chọn cho tên này");
+  /**
+   * Tải lại danh mục mà giữ nguyên phần đã dán: sau khi thêm / sửa / xóa tại chỗ, hoặc bấm "Tải lại danh mục"
+   * (mã vừa tạo ở trang khác, người khác). Mục đã xóa thì bỏ khỏi các lựa chọn tay.
+   */
+  const refreshSeq = useRef(0);
+  const refreshCatalog = async (): Promise<boolean> => {
+    const seq = ++refreshSeq.current;
+    setRefreshing(true);
+    const r = await loadPasteCatalog().catch(() => null);
+    if (seq !== refreshSeq.current) return false; // đã có lần tải mới hơn
+    setRefreshing(false);
+    if (!r?.ok || !r.data) {
+      toast.error('Chưa tải lại được danh mục. Bấm "Tải lại danh mục" ở bước 2 để thử lại, dữ liệu đã dán vẫn còn.');
+      return false;
+    }
+    const next = r.data;
+    setCatalog({ ...next, aliases: catalog.aliases });
+    const known = new Set([...next.customers, ...next.locations, ...next.products].map((x) => x.id));
+    const keep = <K,>(m: Map<K, string>) => new Map([...m].filter(([, id]) => id === RAW_KEEP || known.has(id)));
+    setManual(keep);
+    setRowLoc(keep);
+    setRowCust(keep);
+    setRowProd(keep);
+    return true;
   };
 
   const setChoice = (n: Name, v: string) => {
@@ -697,7 +726,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
             <CardTitle className="text-base">2. Ghép tên với danh mục</CardTitle>
             <CardDescription>
               Tên trong Excel có thể khác tên trong phần mềm. Xem cột &quot;Ghép với&quot; và chọn lại nếu chưa đúng; chọn một lần là áp cho mọi dòng cùng tên. Phần mềm
-              KHÔNG tự thêm tên trong Excel vào danh mục; khách, điểm hay mã hàng mới thật sự thì bấm &quot;Thêm mới&quot; dưới ô chọn. Tick &quot;Ghi nhớ&quot; để lần sau tự ghép tên đó với mục đã chọn.
+              KHÔNG tự thêm tên trong Excel vào danh mục; khách, điểm hay mã hàng mới thật sự thì bấm &quot;+&quot; cạnh ô chọn, lưu xong là chọn luôn cho tên đó, không cần tải lại trang. Tick &quot;Ghi nhớ&quot; để lần sau tự ghép tên đó với mục đã chọn.
               {!catalog.aliasesReady ? " (Chưa bật ghi nhớ: cần chạy bản nâng cấp 9010.)" : ""}
             </CardDescription>
           </CardHeader>
@@ -705,6 +734,9 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
             <div className="flex flex-wrap gap-2 text-sm">
               <Badge variant={unmatched ? "destructive" : "success"}>{unmatched ? `${unmatched} tên chưa ghép` : "Đã ghép hết"}</Badge>
               <Badge variant="muted">{names.length} tên khác nhau</Badge>
+              <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refreshCatalog().then((ok) => ok && toast.success("Đã tải lại danh mục."))}>
+                <RefreshCw className={cn(refreshing && "animate-spin")} /> Tải lại danh mục
+              </Button>
             </div>
             <div className="max-h-[50vh] overflow-auto rounded-md border">
               <table className="w-full text-sm">
@@ -730,40 +762,16 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                         <td className="px-2 py-1 font-medium">{n.raw}</td>
                         <td className="px-2 py-1 text-center tabular-nums">{n.rows}</td>
                         <td className="min-w-72 px-2 py-1">
-                          <SearchSelect
-                            aria-label={`Ghép "${n.raw}"`}
+                          <NamePicker
+                            n={n}
                             value={manual.get(id) ?? p.id ?? ""}
-                            onChange={(e) => setChoice(n, e.target.value)}
-                            className="h-8 w-full text-sm"
-                          >
-                            <option value="">— Chọn —</option>
-                            {n.kind === "product" ? <option value={RAW_KEEP}>Giữ mã như Excel (không có trong danh mục)</option> : null}
-                            {sugg.length ? (
-                              <optgroup label="Gợi ý">
-                                {sugg.map((c) => (
-                                  <option key={`s-${c}`} value={c}>
-                                    {label(byId.get(c))}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            ) : null}
-                            <optgroup label={KIND_LABEL[n.kind]}>
-                              {lists[n.kind].map((x) => (
-                                <option key={x.id} value={x.id}>
-                                  {label(x)}
-                                </option>
-                              ))}
-                            </optgroup>
-                          </SearchSelect>
-                          {quickMeta[n.kind]?.canCreate ? (
-                            <button
-                              type="button"
-                              onClick={() => setAdding(n)}
-                              className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                            >
-                              <Plus className="size-3" /> Thêm mới vào danh mục {KIND_LABEL[n.kind].toLowerCase()}
-                            </button>
-                          ) : null}
+                            suggestions={sugg}
+                            list={lists[n.kind]}
+                            byId={byId}
+                            meta={metas[n.kind] ?? null}
+                            onChoose={(v) => setChoice(n, v)}
+                            onCatalogChange={refreshCatalog}
+                          />
                         </td>
                         <td className="px-2 py-1 whitespace-nowrap">
                           <HowBadge how={p.how} />
@@ -834,8 +842,8 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
             </p>
             {errorCount ? (
               <p className="text-xs text-destructive">
-                Dòng tô đỏ còn thiếu thông tin: bổ sung ngay trên dòng (chọn khách hàng trong danh mục; gõ số tờ khai, mã hàng, số lượng kg, số cont, ngày giao rồi bấm ra ngoài
-                hoặc Enter). Đủ thông tin thì dòng tự được chọn để tạo đơn. Phần bổ sung chỉ dùng để tạo đơn, không sửa file Excel và không thêm vào danh mục.
+                Dòng tô đỏ còn thiếu thông tin: bổ sung ngay trên dòng (chọn khách hàng, mã hàng, chưa có thì bấm + để thêm; gõ số tờ khai, số lượng kg, số cont, ngày giao rồi bấm ra ngoài
+                hoặc Enter). Đủ thông tin thì dòng tự được chọn để tạo đơn. Phần bổ sung chỉ dùng để tạo đơn, không sửa file Excel.
               </p>
             ) : null}
           </CardHeader>
@@ -928,6 +936,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                           manual={rowCust.has(x.i)}
                           byId={byId}
                           onChange={setRowCustomer}
+                          onCatalogChange={refreshCatalog}
                         />
                       ) : (
                         <Cell raw={x.r.phap_nhan} id={x.customer.id} byId={byId} />
@@ -945,14 +954,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                         <td className="px-2 py-1 font-mono whitespace-nowrap">{groupRef(x.r)}</td>
                       )}
                       {x.editable ? (
-                        <EditCell
-                          i={x.i}
-                          label="Mã hàng"
-                          value={x.r.ma_hang ?? ""}
-                          hint={x.product.id && x.product.id !== RAW_KEEP ? (byId.get(x.product.id)?.code ?? undefined) : undefined}
-                          edited={rowEdit.get(x.i)?.ma_hang !== undefined}
-                          onSave={(v) => setRowField(x.i, "ma_hang", v)}
-                        />
+                        <ProductCell i={x.i} id={x.product.id} raw={x.r.ma_hang} manual={rowProd.has(x.i)} byId={byId} onChange={setRowProduct} onCatalogChange={refreshCatalog} />
                       ) : (
                         <Cell raw={x.r.ma_hang} id={x.product.id} byId={byId} codeOnly />
                       )}
@@ -998,9 +1000,9 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
                         <td className="px-2 py-1 whitespace-nowrap">{x.date ? dmy(x.date) : x.r.ngay_giao}</td>
                       )}
                       <td className="max-w-48 px-2 py-1 font-medium">{x.pickup.raw || "—"}</td>
-                      <PlaceCell i={x.i} role="pickup" id={x.pickup.id} manual={rowLoc.has(`${x.i}|pickup`)} byId={byId} onChange={setRowChoice} />
+                      <PlaceCell i={x.i} role="pickup" raw={x.pickup.raw} id={x.pickup.id} manual={rowLoc.has(`${x.i}|pickup`)} byId={byId} onChange={setRowChoice} onCatalogChange={refreshCatalog} />
                       <td className="max-w-48 px-2 py-1 font-medium">{x.delivery.raw || "—"}</td>
-                      <PlaceCell i={x.i} role="delivery" id={x.delivery.id} manual={rowLoc.has(`${x.i}|delivery`)} byId={byId} onChange={setRowChoice} />
+                      <PlaceCell i={x.i} role="delivery" raw={x.delivery.raw} id={x.delivery.id} manual={rowLoc.has(`${x.i}|delivery`)} byId={byId} onChange={setRowChoice} onCatalogChange={refreshCatalog} />
                       <td className="min-w-56 px-2 py-1 text-xs">
                         {x.errors.map((e) => (
                           <p key={e} className="text-destructive">
@@ -1044,23 +1046,6 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
         </Card>
       ) : null}
 
-      {adding && quickMeta[adding.kind] ? (
-        <EntityFormDialog
-          entityKey={ENTITY_OF[adding.kind]}
-          customRows={quickMeta[adding.kind]!.customRows}
-          open
-          onOpenChange={(o) => {
-            if (!o) setAdding(null);
-          }}
-          quick
-          initialValues={adding.kind === "product" ? { code: adding.raw, name: adding.raw } : { name: adding.raw }}
-          onSaved={(res) => {
-            const n = adding;
-            setAdding(null);
-            void onAdded(n, res.id);
-          }}
-        />
-      ) : null}
       {catalog.aliasesReady ? <SavedAliases aliases={aliases} byId={byId} onDeleted={(id) => setAliases((a) => a.filter((x) => x.id !== id))} /> : null}
     </div>
   );
@@ -1068,26 +1053,30 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
 
 /**
  * Ô chọn điểm nhận / điểm giao của một dòng: tìm trong TOÀN BỘ danh mục địa điểm trên máy chủ (gõ tên, mã),
- * không phụ thuộc gợi ý tự động. Không thêm tên trong file vào danh mục.
+ * không phụ thuộc gợi ý tự động. Tên trong file chỉ vào danh mục khi người dùng bấm "+".
  */
 function PlaceCell({
   i,
   role,
+  raw,
   id,
   manual,
   byId,
   onChange,
+  onCatalogChange,
 }: {
   i: number;
   role: Role;
+  raw?: string;
   id: string | null;
   manual: boolean;
   byId: Map<string, CatalogItem>;
   onChange: (i: number, role: Role, id: string) => void;
+  onCatalogChange: () => void;
 }) {
   const v = id && id !== RAW_KEEP ? id : "";
   return (
-    <td className={cn("min-w-60 px-2 py-1", !v && "bg-destructive/10")} data-place-cell={`${i + 1}-${role}`}>
+    <td className={cn("min-w-88 px-2 py-1", !v && "bg-destructive/10")} data-place-cell={`${i + 1}-${role}`}>
       <ReferenceSelect
         key={v}
         id={`dx-${role}-${i}`}
@@ -1095,7 +1084,8 @@ function PlaceCell({
         value={v}
         initialLabel={label(byId.get(v))}
         invalid={!v}
-        allowQuickCreate={false}
+        quickDefaults={raw ? { name: raw } : undefined}
+        onCatalogChange={onCatalogChange}
         onChange={(nv) => onChange(i, role, nv)}
       />
       {v && !manual ? <span className="text-[11px] text-muted-foreground">Tự ghép theo tên, bấm để đổi</span> : null}
@@ -1103,7 +1093,7 @@ function PlaceCell({
   );
 }
 
-/** Ô khách hàng của một dòng thiếu / chưa ghép: chọn trong danh mục khách hàng (không thêm tên trong file) */
+/** Ô khách hàng của một dòng thiếu / chưa ghép: chọn trong danh mục khách hàng, chưa có thì bấm "+" */
 function CustomerCell({
   i,
   id,
@@ -1111,6 +1101,7 @@ function CustomerCell({
   manual,
   byId,
   onChange,
+  onCatalogChange,
 }: {
   i: number;
   id: string | null;
@@ -1118,10 +1109,11 @@ function CustomerCell({
   manual: boolean;
   byId: Map<string, CatalogItem>;
   onChange: (i: number, id: string) => void;
+  onCatalogChange: () => void;
 }) {
   const v = id && id !== RAW_KEEP ? id : "";
   return (
-    <td className={cn("min-w-56 px-2 py-1", !v && "bg-destructive/10")} data-customer-cell={i + 1}>
+    <td className={cn("min-w-88 px-2 py-1", !v && "bg-destructive/10")} data-customer-cell={i + 1}>
       <ReferenceSelect
         key={v}
         id={`dx-customer-${i}`}
@@ -1129,12 +1121,163 @@ function CustomerCell({
         value={v}
         initialLabel={byId.get(v)?.name ?? ""}
         invalid={!v}
-        allowQuickCreate={false}
+        quickDefaults={raw ? { name: raw } : undefined}
+        onCatalogChange={onCatalogChange}
         onChange={(nv) => onChange(i, nv)}
       />
       {raw ? <span className="block text-[11px] text-muted-foreground">Excel: {raw}</span> : null}
       {v && !manual ? <span className="text-[11px] text-muted-foreground">Tự ghép theo tên, bấm để đổi</span> : null}
     </td>
+  );
+}
+
+/** Ô mã hàng của một dòng: chọn trong danh mục, "+" thêm mới với mã trong Excel điền sẵn, hoặc giữ mã như Excel */
+function ProductCell({
+  i,
+  id,
+  raw,
+  manual,
+  byId,
+  onChange,
+  onCatalogChange,
+}: {
+  i: number;
+  id: string | null;
+  raw?: string;
+  manual: boolean;
+  byId: Map<string, CatalogItem>;
+  onChange: (i: number, id: string) => void;
+  onCatalogChange: () => void;
+}) {
+  const v = id ?? "";
+  return (
+    <td className={cn("min-w-80 px-2 py-1", raw && !v && "bg-destructive/10")} data-product-cell={i + 1}>
+      <ReferenceSelect
+        key={v}
+        id={`dx-product-${i}`}
+        refKey="products"
+        value={v}
+        initialLabel={v === RAW_KEEP ? raw : label(byId.get(v))}
+        invalid={Boolean(raw) && !v}
+        firstOption={raw ? { value: RAW_KEEP, label: `Giữ mã như Excel: ${raw}` } : undefined}
+        quickDefaults={raw ? { code: raw, name: raw } : undefined}
+        onCatalogChange={onCatalogChange}
+        onChange={(nv) => onChange(i, nv)}
+      />
+      {raw ? <span className="block text-[11px] text-muted-foreground">Excel: {raw}</span> : null}
+      {v && !manual ? <span className="text-[11px] text-muted-foreground">Tự ghép theo tên, bấm để đổi</span> : null}
+    </td>
+  );
+}
+
+/** Ô "Ghép với" ở bước 2: chọn, thêm mới (+), sửa, xóa mục danh mục ngay tại chỗ */
+function NamePicker({
+  n,
+  value,
+  suggestions,
+  list,
+  byId,
+  meta,
+  onChoose,
+  onCatalogChange,
+}: {
+  n: Name;
+  value: string;
+  suggestions: string[];
+  list: CatalogItem[];
+  byId: Map<string, CatalogItem>;
+  meta: RefMeta | null;
+  onChoose: (id: string) => void;
+  onCatalogChange: () => void;
+}) {
+  const refKey = ENTITY_OF[n.kind];
+  /** Hộp Thêm mới đang mở: tên điền sẵn (chữ vừa gõ tìm, hoặc tên trong Excel) */
+  const [adding, setAdding] = useState<string | null>(null);
+  const changed = () => {
+    invalidateRefs(refKey);
+    onCatalogChange();
+  };
+  const acts = useRefItemActions({
+    refKey,
+    meta,
+    onEdited: changed,
+    onRemoved: (id) => {
+      if (id === value) onChoose("");
+      changed();
+    },
+  });
+  const noun = n.kind === "product" ? "mã hàng" : n.kind === "customer" ? "khách hàng" : "địa điểm";
+  const canCreate = Boolean(meta?.access.create);
+  const current = value && value !== RAW_KEEP ? byId.get(value) : undefined;
+  return (
+    <div data-name-picker={n.raw}>
+      <div className="flex items-center gap-1">
+        <SearchSelect
+          aria-label={`Ghép "${n.raw}"`}
+          value={value}
+          onChange={(e) => onChoose(e.target.value)}
+          className="h-8 w-full text-sm"
+          itemActions={(o) => (o.value && o.value !== RAW_KEEP ? acts.itemButtons(o) : null)}
+          addLabel={`Thêm ${noun} mới`}
+          onAdd={canCreate ? (term) => setAdding(term || n.raw) : undefined}
+        >
+          <option value="">— Chọn —</option>
+          {n.kind === "product" ? <option value={RAW_KEEP}>Giữ mã như Excel (không có trong danh mục)</option> : null}
+          {/* Mục vừa thêm, danh mục đang tải lại */}
+          {value && value !== RAW_KEEP && !current ? <option value={value}>Đang tải mục vừa thêm…</option> : null}
+          {suggestions.length ? (
+            <optgroup label="Gợi ý">
+              {suggestions.map((c) => (
+                <option key={`s-${c}`} value={c}>
+                  {label(byId.get(c))}
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
+          <optgroup label={KIND_LABEL[n.kind]}>
+            {list.map((x) => (
+              <option key={x.id} value={x.id}>
+                {label(x)}
+              </option>
+            ))}
+          </optgroup>
+        </SearchSelect>
+        {current ? acts.itemButtons({ value: current.id, label: label(current) }) : null}
+        {canCreate ? (
+          <button
+            type="button"
+            onClick={() => setAdding(n.raw)}
+            className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-card text-primary hover:bg-accent"
+            aria-label={`Thêm ${noun} mới cho "${n.raw}"`}
+            title={`Thêm ${noun} mới`}
+          >
+            <Plus className="size-4" />
+          </button>
+        ) : null}
+      </div>
+      {canCreate && !value ? (
+        <button type="button" onClick={() => setAdding(n.raw)} className="mt-1 inline-flex items-center gap-1 text-left text-sm font-medium text-primary hover:underline">
+          <Plus className="size-4 shrink-0" /> Thêm {noun} mới “{n.raw}”
+        </button>
+      ) : null}
+      {adding !== null && meta ? (
+        <EntityFormDialog
+          entityKey={refKey}
+          customRows={meta.customRows}
+          open
+          onOpenChange={(o) => {
+            if (!o) setAdding(null);
+          }}
+          quick
+          initialValues={n.kind === "product" ? { code: adding, name: adding } : { name: adding }}
+          onSaved={(res) => {
+            onChoose(res.id);
+            changed();
+          }}
+        />
+      ) : null}
+      {acts.dialogs}
+    </div>
   );
 }
 
@@ -1144,7 +1287,6 @@ function EditCell({
   label,
   value,
   edited,
-  hint,
   mono,
   upper,
   align,
@@ -1156,7 +1298,6 @@ function EditCell({
   label: string;
   value: string;
   edited: boolean;
-  hint?: string;
   mono?: boolean;
   upper?: boolean;
   align?: "right";
@@ -1190,7 +1331,6 @@ function EditCell({
           edited && "border-primary",
         )}
       />
-      {hint && hint !== value ? <span className="block text-[11px] text-muted-foreground">{hint}</span> : null}
       {edited ? <span className="block text-[11px] text-primary">Đã bổ sung</span> : null}
     </td>
   );

@@ -44,6 +44,7 @@ export function ReferenceSelect({
   prefer,
   placeholder,
   firstOption,
+  onCatalogChange,
 }: {
   id?: string;
   refKey: string;
@@ -63,6 +64,8 @@ export function ReferenceSelect({
   placeholder?: string;
   /** Lựa chọn cố định đứng đầu danh sách, không sửa / xóa tại đây (VD "Tại địa điểm") */
   firstOption?: RefOption;
+  /** Vừa thêm / sửa / xóa một mục ngay trong ô: màn hình giữ bản danh mục riêng thì tải lại */
+  onCatalogChange?: () => void;
 }) {
   const entity = ENTITIES[refKey];
   const [open, setOpen] = useState(false);
@@ -130,11 +133,13 @@ export function ReferenceSelect({
         setLabel(newLabel);
         onChange(id, newLabel);
       }
+      onCatalogChange?.();
     },
     onRemoved: (id) => {
       invalidateRefs(refKey);
       setOptions((xs) => xs.filter((o) => o.value !== id));
       if (id === value) pick(null);
+      onCatalogChange?.();
     },
   });
 
@@ -279,6 +284,7 @@ export function ReferenceSelect({
           onSaved={(res) => {
             invalidateRefs(refKey);
             pick({ value: res.id, label: res.label });
+            onCatalogChange?.();
           }}
         />
       ) : null}
