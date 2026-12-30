@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { requirePagePermission } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
+import { loadTableView } from "@/lib/entities/server";
 import { isUuid } from "@/lib/entities/record";
 import { todayVN } from "@/lib/format";
 import { loadCarrierStatement, loadCarrierSuppliers, STATEMENT_MAX_ROWS } from "@/lib/freight-statement-data";
@@ -28,11 +29,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const tt = (STATEMENT_STATUS_OPTIONS.some((o) => o.value === one(sp.tt)) ? one(sp.tt) : "giao") as StatementStatusFilter;
 
   const supabase = await createClient();
-  const [suppliers, custRes, data, tplRes] = await Promise.all([
+  const [suppliers, custRes, data, tplRes, surchargeView] = await Promise.all([
     loadCarrierSuppliers(supabase),
     supabase.from("customers").select("id, code, name").eq("status", "active").order("name").limit(3000),
     loadCarrierStatement(supabase, me.permissions, { nx, kh, tu, den, tt }),
     supabase.from("table_view_preferences").select("id, name, scope, user_id, config").eq("table_key", CARRIER_STATEMENT_TABLE_KEY).order("name"),
+    loadTableView(supabase, "carrier_surcharge_queue", me.id),
   ]);
   if (custRes.error) throw custRes.error;
   if (tplRes.error) throw tplRes.error;
@@ -51,6 +53,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         data={data}
         templates={templates}
         initialTemplateId={one(sp.mau)}
+        surchargeView={surchargeView}
+        canEditCosts={me.permissions.has("dispatch.update") || me.permissions.has("shipments.update") || me.permissions.has("receivables.create")}
         canExport
         canShare={me.permissions.has("settings.configure")}
         maxRows={STATEMENT_MAX_ROWS}

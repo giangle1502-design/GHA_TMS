@@ -227,7 +227,7 @@ export function defaultStatementConfig(catalog: StatementColumn[], feeKeys?: str
   return statementConfigSchema.parse({ columns: cols.filter((k) => catalog.some((c) => c.key === k)), v: STATEMENT_CONFIG_VERSION });
 }
 
-export const STATEMENT_CONFIG_VERSION = 6;
+export const STATEMENT_CONFIG_VERSION = 7;
 
 /** Một dòng của cột "Số hóa đơn": số HĐ của một loại phí (phí hạ, phí nâng, phí cược...) */
 export type FeeInvoiceRef = { feeName: string; ref: string };
@@ -321,6 +321,14 @@ function upgradeConfig(c: StatementConfig, catalog: StatementColumn[]): Statemen
     const at = anchor ? cols.indexOf(anchor) + 1 : cols.includes("notes") ? cols.indexOf("notes") : cols.length;
     cols.splice(at, 0, "invoice_refs");
   }
+  if (c.v < 7 && cols.includes("c_freight")) {
+    // v7 (LE 30/12): bảng kê 3PL cộng phụ thu vé cảng / hạ rỗng xa / neo vào Cước vận chuyển, thêm cột Lý do như bảng kê khách.
+    // Bỏ cột phụ thu riêng (đã nằm trong cước, tránh cộng trùng).
+    const freightFees = new Set(catalog.filter((x) => x.inFreight).map((x) => x.key));
+    cols = cols.filter((k) => !freightFees.has(k));
+    payColumns = payColumns.filter((k) => !freightFees.has(k));
+    if (!cols.includes("freight_reason")) cols.splice(cols.indexOf("c_freight") + 1, 0, "freight_reason");
+  }
   return { ...c, columns: cols.slice(0, 60), payColumns, v: STATEMENT_CONFIG_VERSION };
 }
 
@@ -365,6 +373,7 @@ const CARRIER_COMMON_KEYS = [
   "invoice_refs",
   "quantity",
   "pricing_unit",
+  "freight_reason",
   "notes",
   "trip_notes",
 ];
@@ -376,6 +385,7 @@ export const CARRIER_MONEY_COLUMNS: StatementColumn[] = [
   { key: "c_freight_base", label: "Cước 3PL chưa dầu", kind: "money", group: "Chi phí trả 3PL", width: 14 },
   { key: "c_fuel_pct", label: "% dầu", kind: "percent", group: "Chi phí trả 3PL", width: 8 },
   { key: "c_fuel_amount", label: "Hỗ trợ dầu 3PL", kind: "money", group: "Chi phí trả 3PL", width: 13 },
+  { key: "c_freight_fuel", label: "Cước gồm dầu (chưa phụ thu)", kind: "money", group: "Chi phí trả 3PL", width: 14 },
   { key: "c_freight", label: "Cước vận chuyển", kind: "money", group: "Chi phí trả 3PL", width: 14 },
   { key: "c_pass_through", label: "Phí chi hộ", kind: "money", group: "Chi phí trả 3PL", width: 13 },
   { key: "c_loading", label: "Phí bốc xếp", kind: "money", group: "Chi phí trả 3PL", width: 13 },
@@ -403,6 +413,7 @@ export const DEFAULT_CARRIER_COLUMNS = [
   "c_unit_price",
   "c_fuel_pct",
   "c_freight",
+  "freight_reason",
   "c_pass_through",
   "invoice_refs",
   "c_loading",

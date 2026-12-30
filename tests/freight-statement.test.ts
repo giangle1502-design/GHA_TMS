@@ -199,3 +199,35 @@ describe("chọn nhiều khách hàng trên bảng kê", () => {
     expect(statementCustomerIds("")).toEqual([]);
   });
 });
+
+describe("bảng kê 3PL: phụ thu vé cảng cộng vào cước, cột Lý do (30/12)", () => {
+  const TICKET = "11111111-1111-4111-8111-111111111111";
+  const FAR = "22222222-2222-4222-8222-222222222222";
+  const PASS = "33333333-3333-4333-8333-333333333333";
+  it("nhận ra khoản phụ thu trả nhà xe", async () => {
+    const { surchargeTypeOf, surchargeTypes } = await import("@/lib/carrier-surcharge");
+    const types = surchargeTypes([
+      { id: FAR, name: "Phụ thu hạ rỗng xa + BOT", fee_group: { report_role: "freight" } },
+      { id: TICKET, name: "Phụ thu vé (SP-ITC...)", fee_group: { report_role: "freight" } },
+      { id: PASS, name: "Phí hạ", fee_group: { report_role: "pass_through" } },
+    ]);
+    const l = (o: object) => ({ cost_kind: "other", fee_type_id: null, description: null, amount: 260000, ...o });
+    expect(types.ticket).toBe(TICKET);
+    expect(surchargeTypeOf(l({ fee_type_id: FAR }), types)).toBe(FAR);
+    expect(surchargeTypeOf(l({ fee_type_id: PASS }), types)).toBeNull();
+    expect(surchargeTypeOf(l({ description: "Vé VICT" }), types)).toBe(TICKET);
+    expect(surchargeTypeOf(l({ description: "Chi phí khác 3PL" }), types, { [TICKET]: 260000 })).toBe(TICKET);
+    expect(surchargeTypeOf(l({ description: "Phí gửi xe" }), types, { [TICKET]: 260000 })).toBeNull();
+    expect(surchargeTypeOf(l({ description: "Chi phí khác 3PL", amount: 300000 }), types, { [TICKET]: 260000 })).toBeNull();
+    expect(surchargeTypeOf(l({ cost_kind: "freight", description: "Cước SP-ITC" }), types, { [TICKET]: 260000 })).toBeNull();
+  });
+  it("mẫu 3PL cũ tự thêm Lý do sau Cước vận chuyển và bỏ cột phụ thu riêng; Lý do ghi tên cảng", async () => {
+    const m = await import("@/lib/freight-statement");
+    const catalog = [...m.CARRIER_BASE_COLUMNS, { key: `fee_${TICKET}`, label: "Phụ thu vé (SP-ITC...)", kind: "money" as const, group: "", width: 13, inFreight: true }];
+    const cfg = m.parseStatementConfig({ columns: ["stt", "c_freight", `fee_${TICKET}`, "c_total"], payColumns: ["c_freight", `fee_${TICKET}`], v: 6 }, catalog, "carrier");
+    expect(cfg.columns).toEqual(["stt", "c_freight", "freight_reason", "c_total"]);
+    expect(cfg.payColumns).toEqual(["c_freight"]);
+    expect(m.defaultCarrierStatementConfig(catalog).columns).toContain("freight_reason");
+    expect(m.freightReason({ pickup_name: "CẢNG VICT", [`fee_${TICKET}`]: 500000 }, catalog)).toBe("Phụ thu VICT 500,000 VNĐ");
+  });
+});
