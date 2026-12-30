@@ -44,6 +44,7 @@ import { FeeCellInput } from "@/components/dispatch/fee-cell";
 import { FEE_KINDS, type FeeKind, type FeeKindTypes } from "@/lib/shipment-fee-cells";
 import { FeeFlagCell } from "@/components/dispatch/fee-flag-cell";
 import { CustomFieldCell, PricingUnitCell, RouteWithDelivery, ShipmentDateCell, ShipmentRefCell } from "@/components/shipments/quick-cells";
+import { RouteEditButton } from "@/components/shipments/route-edit-button";
 import { VehiclePlateCell } from "@/components/dispatch/vehicle-plate-cell";
 import { DeliveryNoteButton } from "@/components/delivery-note/delivery-note-button";
 import { isGhaYard } from "@/lib/delivery-note";
@@ -390,12 +391,15 @@ export function ShipmentGrid({
       allCols.map((c) => {
         // Ô của một chuyến (dòng thường, hoặc từng chuyến trong dòng gộp)
         const cellOf = (r: ShipmentListRow): ReactNode => {
-              // Tuyến đường: bấm tên điểm giao để chọn mã giao hàng
+              // Tuyến đường: bấm tên điểm giao để chọn mã giao hàng, bút chì để sửa cả tuyến
               if (c.key === "route_label" && canEdit && r.status !== "cancelled")
                 return routeWithDropOff(
                   r,
                   dropDef,
-                  <RouteWithDelivery route={rowRouteLabel(r)} name={rowDeliveryLabel(r)} ids={rowMembers(r).map((m) => m.id)} locationId={r.delivery_location_id} code={r.shipment_code} />,
+                  <>
+                    <RouteWithDelivery route={rowRouteLabel(r)} name={rowDeliveryLabel(r)} ids={rowMembers(r).map((m) => m.id)} locationId={r.delivery_location_id} code={r.shipment_code} />{" "}
+                    <RouteEditButton members={rowMembers(r)} code={r.shipment_code} />
+                  </>,
                 );
               const editable = canEdit && c.edit && (c.edit === "notes" || !LOCKED_STATUSES.includes(r.status));
               if (c.key === "shipment_code" && canEdit && r.status !== "cancelled")
@@ -480,7 +484,7 @@ export function ShipmentGrid({
             if (["plate_number", "driver_name", "pickup_at", "expected_delivery_at"].includes(c.key)) return c.render(g);
             // Cùng tuyến và cùng điểm giao: chọn mã giao hàng một lần cho cả nhóm; khác thì từng chuyến
             if (c.key === "route_label" && canEdit)
-              return distinctValues(rowMembers(g), (m) => `${m.route_label}|${m.empty_return_name ?? ""}|${m.delivery_location_id}`).length <= 1 ? cellOf(g) : <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
+              return distinctValues(rowMembers(g), (m) => `${m.route_label}|${m.empty_return_name ?? ""}|${m.delivery_location_id}|${m.pickup_location_id}|${m.offroute_return_location_id ?? ""}|${(m.extra_pickup_ids ?? []).join()}`).length <= 1 ? cellOf(g) : <PerTrip r={g}>{(m) => cellOf(m)}</PerTrip>;
             // Điểm, tuyến, loại xe: các chuyến giống nhau thì hiện 1 lần, khác nhau thì từng chuyến
             if (SAME_COLS.has(c.key) && distinctValues(rowMembers(g), (m) => m[c.key as keyof ShipmentListRow]).length <= 1) return c.render(g);
             // Một xe một lượt: số cont, thứ tự xe, số ngày giao chung cả nhóm; cước theo mã chuyến: một đơn giá (chuyến đầu)
