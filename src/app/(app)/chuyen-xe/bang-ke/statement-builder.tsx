@@ -36,6 +36,8 @@ import { deleteStatementTemplate, exportStatementExcel, saveStatementTemplate } 
 import { exportCarrierStatementExcel } from "../../thue-ngoai/bang-ke/actions";
 import { CustomerMultiSelect } from "./customer-multi-select";
 import { InvoiceInfoWarning } from "./invoice-info-warning";
+import { CarrierSurchargeWarning } from "../../thue-ngoai/bang-ke/surcharge-warning";
+import type { TableViewConfig } from "@/lib/entities/types";
 
 export type StatementTemplate = { id: string; name: string; shared: boolean; config: StatementConfig };
 
@@ -64,6 +66,8 @@ export function StatementBuilder({
   data,
   templates,
   initialTemplateId,
+  surchargeView = null,
+  canEditCosts = false,
   canExport,
   canShare,
   maxRows,
@@ -82,6 +86,9 @@ export function StatementBuilder({
   data: StatementData;
   templates: StatementTemplate[];
   initialTemplateId: string;
+  /** Bảng kê 3PL: cấu hình bảng phụ thu chưa chuyển nhà xe, quyền nhập chi phí 3PL */
+  surchargeView?: TableViewConfig | null;
+  canEditCosts?: boolean;
   canExport: boolean;
   canShare: boolean;
   maxRows: number;
@@ -477,6 +484,9 @@ export function StatementBuilder({
           </div>
         ) : null}
         {customer && !readOnly ? <InvoiceInfoWarning rows={included} onlyMissing={onlyMissing} setOnlyMissing={setOnlyMissing} /> : null}
+        {carrier && customer && data.surcharges?.length ? (
+          <CarrierSurchargeWarning key={partyId} items={data.surcharges} carrierName={customer.name} view={surchargeView} canEdit={canEditCosts} />
+        ) : null}
         {data.truncated ? <p className="mb-2 text-sm text-amber-700">Kỳ này có hơn {maxRows.toLocaleString("en-US")} chuyến: bảng kê chỉ lấy {maxRows.toLocaleString("en-US")} chuyến đầu. Hãy chia nhỏ khoảng ngày.</p> : null}
         {customer && data.notDelivered ? (
           <p className="mb-2 text-sm text-muted-foreground">

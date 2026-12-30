@@ -5,6 +5,7 @@ import { PRICING_UNITS } from "@/lib/status";
 import { dispatchExtraColumns } from "@/lib/dispatch-columns";
 import type { ShipmentListRow } from "@/lib/shipments";
 import { mergeStatementGroups } from "@/lib/load-group";
+import { isTicketFee, surchargeTypeOf, surchargeTypes, type PendingSurcharge } from "@/lib/carrier-surcharge";
 import {
   BASE_STATEMENT_COLUMNS,
   CARRIER_BASE_COLUMNS,
@@ -69,6 +70,8 @@ export type StatementData = {
   truncated: boolean;
   /** Số chuyến trong kỳ không có trong bảng kê vì chưa giao (khi lọc "đã giao") */
   notDelivered: number;
+  /** Bảng kê 3PL: phụ thu thu khách (vé cảng, hạ rỗng xa, neo) chưa có trong chi phí trả nhà xe */
+  surcharges?: PendingSurcharge[];
 };
 
 type FeeTypeRow = { id: string; name: string; sort_order: number; fee_group: { name: string; sort_order: number; report_role?: string | null } | null };
@@ -329,6 +332,7 @@ type CarrierCostLine = {
   fuel_pct: number | null;
   amount: number;
   supplier_id: string | null;
+  description: string | null;
   note: string | null;
   ref_no: string | null;
 };
@@ -347,7 +351,7 @@ const PAY_LABEL: Record<string, string> = {
  * và các khoản trả nhà xe đó (cước gồm % dầu, chi hộ, bốc xếp, chi phí khác) – không có cước thu khách.
  */
 export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<string>, p: CarrierStatementParams): Promise<StatementData> {
-  const feeTypesRes = await supabase.from("fee_types").select("id, name, sort_order, is_loading, fee_group:fee_groups(name, sort_order)").eq("is_active", true).order("sort_order").order("name");
+  const feeTypesRes = await supabase.from("fee_types").select("id, name, sort_order, is_loading, fee_group:fee_groups(name, sort_order, report_role)").eq("is_active", true).order("sort_order").order("name");
   if (feeTypesRes.error) throw feeTypesRes.error;
   const feeTypes = ((feeTypesRes.data ?? []) as unknown as (FeeTypeRow & { is_loading: boolean | null })[]).sort(
     (a, b) => (a.fee_group?.sort_order ?? 999) - (b.fee_group?.sort_order ?? 999) || a.sort_order - b.sort_order || a.name.localeCompare(b.name, "vi"),
@@ -409,16 +413,32 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
   const pay = new Map<string, { paid_amount: number; remaining_amount: number; pay_status: string; invoice_no: string | null }>();
   // Số hóa đơn phí thu khách cùng loại (phí hạ / nâng / cược): dùng khi khoản trả 3PL chưa ghi số hóa đơn
   const custRef = new Map<string, string>();
+  // Phụ thu nhóm Phí vận chuyển (vé cảng SP-ITC / VICT, hạ rỗng xa + BOT, neo) đang thu khách theo chuyến
+  const sTypes = surchargeTypes(feeTypes);
+  const custSur = new Map<string, Record<string, number>>();
+  const skipped = new Set<string>();
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
-    const [cRes, pRes, fRes] = await Promise.all([
-      supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, quantity, unit_price, fuel_pct, amount, supplier_id, note, ref_no").in("shipment_id", chunk),
+    const [cRes, pRes, fRes, sRes, kRes] = await Promise.all([
+      supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, quantity, unit_price, fuel_pct, amount, supplier_id, description, note, ref_no").in("shipment_id", chunk),
       supabase.from("report_carrier_trips").select("id, paid_amount, remaining_amount, pay_status, invoice_no").in("id", chunk),
       supabase.from("shipment_fees").select("shipment_id, fee_type_id, ref_no").in("shipment_id", chunk).not("ref_no", "is", null),
+      sTypes.freight.size
+        ? supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount").in("shipment_id", chunk).in("fee_type_id", [...sTypes.freight]).gt("amount", 0)
+        : { data: [], error: null },
+      // Khoản đã đánh dấu "không trả 3PL" (SQL 9055; chưa chạy thì coi như chưa bỏ qua khoản nào)
+      supabase.from("shipment_pass_carrier_skip").select("shipment_id, fee_type_id").in("shipment_id", chunk),
     ]);
     if (cRes.error) throw cRes.error;
     if (pRes.error) throw pRes.error;
     if (fRes.error) throw fRes.error;
+    if (sRes.error) throw sRes.error;
+    for (const f of (sRes.data ?? []) as { shipment_id: string; fee_type_id: string; amount: number }[]) {
+      const m = custSur.get(f.shipment_id) ?? {};
+      m[f.fee_type_id] = (m[f.fee_type_id] ?? 0) + Number(f.amount);
+      custSur.set(f.shipment_id, m);
+    }
+    for (const k of (kRes.data ?? []) as { shipment_id: string; fee_type_id: string }[]) skipped.add(`${k.shipment_id}|${k.fee_type_id}`);
     for (const f of (fRes.data ?? []) as { shipment_id: string; fee_type_id: string | null; ref_no: string | null }[]) {
       if (!f.fee_type_id || !f.ref_no?.trim()) continue;
       const k = `${f.shipment_id}|${f.fee_type_id}`;
@@ -443,14 +463,20 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
   };
   const rows: StatementRow[] = rowsIn.map((r, i) => {
     const ls = lines.get(r.id) ?? [];
-    const fr = ls.filter((l) => l.cost_kind === "freight");
+    // LE 30/12: phụ thu vé cảng / hạ rỗng xa / neo trả nhà xe cộng vào Cước vận chuyển, ghi rõ ở cột Lý do (như bảng kê khách)
+    const surOf = new Map(ls.map((l) => [l, surchargeTypeOf(l, sTypes, custSur.get(r.id))]));
+    const isSur = (l: CarrierCostLine) => Boolean(surOf.get(l));
+    const fr = ls.filter((l) => l.cost_kind === "freight" && !isSur(l));
     const isLoading = (l: CarrierCostLine) => l.cost_kind === "other" && Boolean(l.fee_type_id && loadingType.has(l.fee_type_id));
     const frBase = fr.reduce((a, l) => a + (l.quantity != null && l.unit_price != null ? Number(l.quantity) * Number(l.unit_price) : Number(l.amount) / (1 + Number(l.fuel_pct ?? 0) / 100)), 0);
     const frTotal = sum(fr);
     const qty = fr.filter((l) => l.quantity != null);
     const pm = pay.get(r.id);
     const byFee: Record<string, number> = {};
-    for (const l of ls) if (l.fee_type_id) byFee[`fee_${l.fee_type_id}`] = (byFee[`fee_${l.fee_type_id}`] ?? 0) + Number(l.amount);
+    for (const l of ls) {
+      const t = surOf.get(l) ?? l.fee_type_id;
+      if (t) byFee[`fee_${t}`] = (byFee[`fee_${t}`] ?? 0) + Number(l.amount);
+    }
     const feeRefs: FeeInvoiceRef[] = ls
       .filter((l) => l.fee_type_id && l.cost_kind !== "freight" && Number(l.amount) !== 0)
       .map((l) => ({ feeName: feeName.get(l.fee_type_id!) ?? "", ref: l.ref_no?.trim() || custRef.get(`${r.id}|${l.fee_type_id}`) || "" }));
@@ -480,10 +506,11 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
       c_freight_base: fr.length ? Math.round(frBase) : null,
       c_fuel_pct: single(fr.map((l) => (l.fuel_pct == null ? null : Number(l.fuel_pct)))),
       c_fuel_amount: fr.length ? frTotal - Math.round(frBase) : null,
-      c_freight: frTotal,
-      c_pass_through: sum(ls.filter((l) => l.cost_kind === "pass_through")),
+      c_freight_fuel: frTotal,
+      c_freight: frTotal + sum(ls.filter(isSur)),
+      c_pass_through: sum(ls.filter((l) => l.cost_kind === "pass_through" && !isSur(l))),
       c_loading: sum(ls.filter(isLoading)),
-      c_other: sum(ls.filter((l) => l.cost_kind === "other" && !isLoading(l))),
+      c_other: sum(ls.filter((l) => l.cost_kind === "other" && !isLoading(l) && !isSur(l))),
       c_total: sum(ls),
       c_paid: pm ? Number(pm.paid_amount) : null,
       c_remaining: pm ? Number(pm.remaining_amount) : null,
@@ -499,10 +526,35 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
     return { id: r.id, cells, invoiceMissing: invoiceMissingOf(r, billing) };
   });
 
+  // Lý do tính sau khi gộp xe ghép để khớp đúng số tiền trên dòng
+  const merged = mergeStatementGroups(rows, rowsIn, catalog);
+  for (const r of merged) r.cells.freight_reason = freightReason(r.cells, catalog);
+
+  // Phụ thu thu khách mà nhà xe chưa được tính (xe ghép: xét theo cả nhóm)
+  const grpOf = (r: ShipmentListRow) => r.load_group_id ?? r.id;
+  const have = new Set(rowsIn.flatMap((r) => (lines.get(r.id) ?? []).map((l) => `${grpOf(r)}|${surchargeTypeOf(l, sTypes, custSur.get(r.id))}`)));
+  const surcharges: PendingSurcharge[] = rowsIn.flatMap((r) =>
+    Object.entries(custSur.get(r.id) ?? {})
+      .filter(([t]) => !have.has(`${grpOf(r)}|${t}`))
+      .map(([t, amount]) => ({
+        shipmentId: r.id,
+        feeTypeId: t,
+        feeName: feeName.get(t) ?? "",
+        isTicket: isTicketFee(feeName.get(t) ?? ""),
+        code: r.shipment_code,
+        pickupAt: r.pickup_at,
+        route: statementRouteLabel(r),
+        plate: r.plate_number,
+        container: trip.get(r.id)?.cont ?? null,
+        amount,
+        skipped: skipped.has(`${r.id}|${t}`),
+      })),
+  );
   return {
     customer: supplier,
     catalog,
-    rows: mergeStatementGroups(rows, rowsIn, catalog),
+    rows: merged,
+    surcharges,
     truncated,
     notDelivered: notDeliveredRes.count ?? 0,
   };
