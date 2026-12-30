@@ -31,6 +31,8 @@ export function CarrierCard(props: {
   supplierName: string | null;
   costs: CarrierCost[];
   payable: CarrierPayable | null;
+  /** Phí dịch vụ GHA giữ lại của nhà xe */
+  serviceFee?: { pct: number; base_amount: number; amount: number } | null;
   /** Công nợ bốc xếp của các đơn vị 3PL khác nhà xe */
   loadingPayables: (CarrierPayable & { supplier_id: string | null })[];
   loadingFeeTypes: { id: string; name: string }[];
@@ -41,6 +43,7 @@ export function CarrierCard(props: {
   canEdit: boolean;
 }) {
   const total = props.costs.reduce((a, c) => a + Number(c.amount), 0);
+  const fee = Number(props.serviceFee?.amount ?? 0);
   const vendorName = (c: CarrierCost) => (c.supplier_id ? (c.supplier?.name ?? "đơn vị khác") : null);
   const sum = (k: CarrierKind) => props.costs.filter((c) => c.cost_kind === k).reduce((a, c) => a + Number(c.amount), 0);
   const p = props.payable;
@@ -92,13 +95,19 @@ export function CarrierCard(props: {
               <Line label="Cước trả 3PL" value={formatVND(sum("freight"))} />
               <Line label="Chi hộ trả 3PL (không trừ lời/lỗ)" value={formatVND(sum("pass_through"))} />
               {sum("other") ? <Line label="Chi phí khác trả 3PL" value={formatVND(sum("other"))} /> : null}
+              {fee ? (
+                <Line
+                  label={`Trừ phí dịch vụ ${formatNumber(Number(props.serviceFee!.pct))}% × ${formatNumber(Number(props.serviceFee!.base_amount))} (cước gồm dầu + phụ thu)`}
+                  value={formatVND(-fee)}
+                />
+              ) : null}
               {props.costs.some((c) => c.supplier_id) ? (
                 <>
-                  <Line label="Trả nhà xe" value={formatVND(props.costs.filter((c) => !c.supplier_id).reduce((a, c) => a + Number(c.amount), 0))} />
+                  <Line label="Trả nhà xe" value={formatVND(props.costs.filter((c) => !c.supplier_id).reduce((a, c) => a + Number(c.amount), 0) - fee)} />
                   <Line label="Trả đơn vị bốc xếp khác" value={formatVND(props.costs.filter((c) => c.supplier_id).reduce((a, c) => a + Number(c.amount), 0))} />
                 </>
               ) : null}
-              <Line label="Tổng phải trả 3PL" value={<b>{formatVND(total)}</b>} />
+              <Line label={fee ? "Tổng thực trả 3PL" : "Tổng phải trả 3PL"} value={<b>{formatVND(total - fee)}</b>} />
             </div>
           ) : null}
         </div>

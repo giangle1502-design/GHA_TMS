@@ -28,7 +28,8 @@ export function CarrierSummary({ paidBy, view, detailBase, rangeText, fileTag }:
     { key: "pass", label: "Chi hộ trả 3PL", width: 125, align: "right", kind: "number", tone: "cost", value: (r) => r.pass, render: (r) => money(r.pass), hint: "Nâng, hạ… nhà xe trả thay, GHA trả lại nhà xe (đã thu lại khách)" },
     { key: "other", label: "Chi phí khác 3PL", width: 120, align: "right", kind: "number", tone: "cost", value: (r) => r.other, render: (r) => money(r.other) },
     { key: "loading", label: "Chi bốc xếp", width: 110, align: "right", kind: "number", tone: "cost", value: (r) => r.loading, render: (r) => money(r.loading), hint: "Bốc xếp trả đơn vị bốc xếp (có thể là đơn vị khác nhà xe), không cộng vào Phải trả nhà xe" },
-    { key: "payable", label: "Phải trả nhà xe", width: 140, align: "right", kind: "number", tone: "sum", value: (r) => r.payable, render: (r) => <b>{money(r.payable)}</b>, hint: "Cước trả 3PL + Chi hộ trả 3PL + Chi phí khác 3PL" },
+    { key: "serviceFee", label: "Phí dịch vụ GHA thu", width: 125, align: "right", kind: "number", tone: "rev", value: (r) => r.serviceFee, render: (r) => money(r.serviceFee), hint: "Phí dịch vụ GHA giữ lại của nhà xe (tab Phí dịch vụ 3PL), đã trừ vào Phải trả nhà xe và tính vào Lời / lỗ" },
+    { key: "payable", label: "Phải trả nhà xe", width: 140, align: "right", kind: "number", tone: "sum", value: (r) => r.payable, render: (r) => <b>{money(r.payable)}</b>, hint: "Số thực trả = Cước trả 3PL + Chi hộ trả 3PL + Chi phí khác 3PL − Phí dịch vụ" },
     { key: "paid", label: "Đã trả", width: 125, align: "right", kind: "number", tone: "sum", value: (r) => r.paid, render: (r) => money(r.paid), hint: "Theo phiếu chi đã ghi vào công nợ nhà xe" },
     {
       key: "remaining",
@@ -70,7 +71,7 @@ export function CarrierSummary({ paidBy, view, detailBase, rangeText, fileTag }:
       tone: "sum",
       value: (r) => r.profit,
       render: (r) => <span className={r.profit < 0 ? "text-destructive" : undefined}>{money(r.profit)}</span>,
-      hint: "Doanh thu − chi phí (như cột Lời / lỗ của Nhập doanh thu và chi phí)",
+      hint: "Doanh thu − chi phí thực trả, đã trừ phí dịch vụ 3PL (như cột Lời / lỗ của Nhập doanh thu và chi phí)",
     },
   ];
 
@@ -114,7 +115,7 @@ export function CarrierKpis({ paidBy }: { paidBy: CarrierPaid }) {
   return (
     <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-5">
       <Kpi label="Chuyến 3PL" value={formatNumber(t("trips"))} note={`${data.length} nhà xe · Doanh thu ${formatVND(t("revenue"))}`} />
-      <Kpi label="Phải trả nhà xe" value={formatVND(t("payable"))} note={`Cước ${formatVND(t("freight"))} · chi hộ ${formatVND(t("pass"))}`} className="text-orange-700 dark:text-orange-400" />
+      <Kpi label="Phải trả nhà xe" value={formatVND(t("payable"))} note={`Cước ${formatVND(t("freight"))} · chi hộ ${formatVND(t("pass"))}${t("serviceFee") ? ` · trừ phí dịch vụ ${formatVND(t("serviceFee"))}` : ""}`} className="text-orange-700 dark:text-orange-400" />
       <Kpi label="Đã trả" value={formatVND(t("paid"))} note="Theo phiếu chi đã ghi" className="text-emerald-700 dark:text-emerald-400" />
       <Kpi label="Còn nợ nhà xe" value={formatVND(t("remaining"))} note={`Bốc xếp riêng ${formatVND(t("loading"))}`} className={t("remaining") ? "text-destructive" : undefined} />
       <Kpi

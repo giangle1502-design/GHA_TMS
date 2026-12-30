@@ -15,6 +15,7 @@ type CarrierLine = {
   fuel_pct: number | string | null;
   fee_type: { is_loading: boolean | null } | null;
 };
+type ServiceFeeLine = { shipment_id: string; pct: number | string; base_amount: number | string; amount: number | string; is_manual: boolean };
 type ExpLine = { shipment_id: string; amount: number | string; status: string };
 
 const chunks = <T,>(a: T[], n = 200) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
@@ -41,11 +42,12 @@ async function collect<T>(ids: string[], q: (part: string[]) => PromiseLike<{ da
  * Dữ liệu bảng "Nhập doanh thu và chi phí" (làm theo Khánh Hà TMS, Báo cáo → Nhập doanh thu và chi phí):
  * mỗi mã chuyến một dòng (đơn ghép chung xe gộp 1 dòng, cước tính theo mã chuyến), kèm từng khoản thu khách / chi ra.
  * Doanh thu = Tổng cước (Đơn giá × SL × (1 + % dầu) + phụ phí + phí nhóm vận chuyển) + phí khác; chi hộ không tính lời/lỗ.
- * Chi phí = chi phí chuyến đã duyệt + cước, chi phí khác, bốc xếp trả 3PL (trừ phần bốc xếp đã thu chi hộ của khách).
+ * Chi phí = chi phí chuyến đã duyệt + cước, chi phí khác, bốc xếp trả 3PL (trừ phần bốc xếp đã thu chi hộ của khách)
+ * − phí dịch vụ GHA giữ lại của nhà xe (LE 30/12: lời/lỗ tính theo số thực trả).
  */
 export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentListRow[], opts: { canView3pl: boolean }) {
   const ids = list.map((r) => r.id);
-  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines, paidLines, skipLines] = await Promise.all([
+  const [typesRes, groupsRes, feeLines, carrierLines, expLines, billedLines, payLines, paidLines, skipLines, serviceLines] = await Promise.all([
     supabase.from("fee_types").select("id, name, fee_group_id, sort_order, is_loading").eq("is_active", true).order("sort_order").order("name"),
     supabase.from("fee_groups").select("id, report_role, sort_order"),
     collect<FeeLine>(ids, (p) => supabase.from("shipment_fees").select("shipment_id, fee_type_id, amount, fee_kind, ref_no").in("shipment_id", p)),
@@ -67,7 +69,12 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
     opts.canView3pl
       ? collect<{ shipment_id: string; fee_type_id: string }>(ids, (p) => supabase.from("shipment_pass_carrier_skip").select("shipment_id, fee_type_id").in("shipment_id", p), true)
       : Promise.resolve([] as { shipment_id: string; fee_type_id: string }[]),
+    // Phí dịch vụ 3PL (SQL 9074; chưa chạy thì coi như không thu)
+    opts.canView3pl
+      ? collect<ServiceFeeLine>(ids, (p) => supabase.from("shipment_carrier_service_fees").select("shipment_id, pct, base_amount, amount, is_manual").in("shipment_id", p), true)
+      : Promise.resolve([] as ServiceFeeLine[]),
   ]);
+  const serviceOf = new Map(serviceLines.map((l) => [l.shipment_id, l]));
   const skipSet = new Set(skipLines.map((l) => `${l.shipment_id}|${l.fee_type_id}`));
   const paidSet = new Set(paidLines.map((l) => `${l.shipment_id}|${l.fee_type_id}`));
   const payInv = new Map<string, string>();
@@ -139,6 +146,8 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
     const loading = car.filter(isLoading);
     const lockOf = (ls: CarrierLine[]) => (ls.length > 1 || ls.some((l) => l.shipment_id !== head.id) ? MULTI : undefined);
     const sum = (ls: CarrierLine[]) => ls.reduce((a, l) => a + num(l.amount), 0);
+    const svc = members.map((m) => serviceOf.get(m.id)).filter((x): x is ServiceFeeLine => Boolean(x));
+    const svcPcts = [...new Set(svc.map((l) => num(l.pct)))];
     const f1 = freight.length === 1 ? freight[0] : null;
     const c3 = {
       price: f1?.unit_price != null ? num(f1.unit_price) : null,
@@ -147,6 +156,10 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       pass: sum(pass),
       other: sum(other),
       loading: sum(loading),
+      serviceFee: svc.reduce((a, l) => a + num(l.amount), 0),
+      serviceBase: svc.reduce((a, l) => a + num(l.base_amount), 0),
+      servicePct: svcPcts.length === 1 ? svcPcts[0] : null,
+      serviceManual: svc.some((l) => l.is_manual),
       lock: { freight: lockOf(freight), pass: lockOf(pass), other: lockOf(other) },
     };
     // Đối chiếu chi hộ thu khách ↔ chi hộ trả 3PL theo từng loại phí (bỏ phí khách đã đánh dấu "không trả 3PL")
@@ -182,7 +195,7 @@ export async function loadRevenueCost(supabase: SupabaseClient, list: ShipmentLi
       passDiffAmount = Object.values(kh).reduce((a, x) => a + x, 0) - sum(pass);
     }
     const recovered = members.reduce((a, m) => a + (loadingRecovered.get(m.id) ?? 0), 0);
-    const carrierCost = c3.freight + c3.other + c3.loading - Math.min(c3.loading, recovered);
+    const carrierCost = c3.freight + c3.other + c3.loading - Math.min(c3.loading, recovered) - c3.serviceFee;
     const e = members.reduce((a, m) => ({ approved: a.approved + (exp.get(m.id)?.approved ?? 0), pending: a.pending + (exp.get(m.id)?.pending ?? 0) }), { approved: 0, pending: 0 });
     const revenue = num(g.total_revenue);
     const cost = e.approved + carrierCost;

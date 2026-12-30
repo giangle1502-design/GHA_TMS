@@ -145,7 +145,7 @@ describe("bảng kê 3PL", () => {
     const cfg = m.defaultCarrierStatementConfig(m.CARRIER_BASE_COLUMNS);
     expect(cfg.columns).toContain("c_freight");
     expect(cfg.columns).toContain("c_total");
-    expect(cfg.payColumns).toEqual(["c_freight", "c_pass_through", "c_loading", "c_other"]);
+    expect(cfg.payColumns).toEqual(["c_freight", "c_pass_through", "c_loading", "c_other", "c_service_fee"]);
     expect(cfg.leftSign).toBe("ĐẠI DIỆN NHÀ XE");
     const keys = m.CARRIER_BASE_COLUMNS.map((c) => c.key);
     expect(cfg.columns).toEqual(expect.arrayContaining(["container_no", "invoice_info", "trip_count", "goods_tons"]));
@@ -225,9 +225,24 @@ describe("bảng kê 3PL: phụ thu vé cảng cộng vào cước, cột Lý do
     const m = await import("@/lib/freight-statement");
     const catalog = [...m.CARRIER_BASE_COLUMNS, { key: `fee_${TICKET}`, label: "Phụ thu vé (SP-ITC...)", kind: "money" as const, group: "", width: 13, inFreight: true }];
     const cfg = m.parseStatementConfig({ columns: ["stt", "c_freight", `fee_${TICKET}`, "c_total"], payColumns: ["c_freight", `fee_${TICKET}`], v: 6 }, catalog, "carrier");
-    expect(cfg.columns).toEqual(["stt", "c_freight", "freight_reason", "c_total"]);
-    expect(cfg.payColumns).toEqual(["c_freight"]);
+    expect(cfg.columns).toEqual(["stt", "c_freight", "freight_reason", "c_service_pct", "c_service_fee", "c_total"]);
+    expect(cfg.payColumns).toEqual(["c_freight", "c_service_fee"]);
     expect(m.defaultCarrierStatementConfig(catalog).columns).toContain("freight_reason");
     expect(m.freightReason({ pickup_name: "CẢNG VICT", [`fee_${TICKET}`]: 500000 }, catalog)).toBe("Phụ thu VICT 500,000 VNĐ");
+  });
+
+  it("bảng kê 3PL: mẫu cũ tự thêm phí dịch vụ và trừ vào Tổng tiền thanh toán", async () => {
+    const m = await import("@/lib/freight-statement");
+    const cfg = m.parseStatementConfig({ columns: ["stt", "c_freight", "c_pass_through", "c_total", "notes"], payColumns: ["c_freight", "c_pass_through"], v: 7 }, m.CARRIER_BASE_COLUMNS, "carrier");
+    expect(cfg.columns).toEqual(["stt", "c_freight", "c_pass_through", "c_service_pct", "c_service_fee", "c_total", "notes"]);
+    const rows = [{ id: "a", cells: { c_freight: 3_100_000, c_pass_through: 1_782_000, c_service_pct: 8, c_service_fee: -248_000, c_total: 4_634_000 } }];
+    expect(m.paymentSummary(m.CARRIER_BASE_COLUMNS, cfg, rows).total).toBe(4_634_000);
+    // Thanh toán đã chọn cột Tổng cộng (đã trừ phí) thì không trừ lần nữa
+    expect(m.parseStatementConfig({ columns: ["c_total"], payColumns: ["c_total"], v: 7 }, m.CARRIER_BASE_COLUMNS, "carrier").payColumns).toEqual(["c_total"]);
+    // Mẫu bảng kê khách không đổi; nhà xe không thu phí thì cột tự ẩn
+    expect(m.parseStatementConfig({ columns: ["stt", "freight_total"], v: 7 }, m.BASE_STATEMENT_COLUMNS).columns).toEqual(["stt", "freight_total"]);
+    const noFee = m.CARRIER_BASE_COLUMNS.filter((c) => !c.key.startsWith("c_service_"));
+    expect(m.resolveColumns(noFee, m.defaultCarrierStatementConfig(noFee)).some((c) => c.key.startsWith("c_service_"))).toBe(false);
+    expect(m.defaultCarrierStatementConfig(noFee).columns).toContain("c_service_fee");
   });
 });

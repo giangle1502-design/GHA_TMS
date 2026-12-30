@@ -417,9 +417,11 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
   const sTypes = surchargeTypes(feeTypes);
   const custSur = new Map<string, Record<string, number>>();
   const skipped = new Set<string>();
+  // Phí dịch vụ GHA giữ lại của nhà xe theo chuyến (SQL 9074; chưa chạy thì coi như không thu)
+  const service = new Map<string, { pct: number; base_amount: number; amount: number }>();
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
-    const [cRes, pRes, fRes, sRes, kRes] = await Promise.all([
+    const [cRes, pRes, fRes, sRes, kRes, vRes] = await Promise.all([
       supabase.from("shipment_carrier_costs").select("shipment_id, cost_kind, fee_type_id, quantity, unit_price, fuel_pct, amount, supplier_id, description, note, ref_no").in("shipment_id", chunk),
       supabase.from("report_carrier_trips").select("id, paid_amount, remaining_amount, pay_status, invoice_no").in("id", chunk),
       supabase.from("shipment_fees").select("shipment_id, fee_type_id, ref_no").in("shipment_id", chunk).not("ref_no", "is", null),
@@ -428,7 +430,9 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
         : { data: [], error: null },
       // Khoản đã đánh dấu "không trả 3PL" (SQL 9055; chưa chạy thì coi như chưa bỏ qua khoản nào)
       supabase.from("shipment_pass_carrier_skip").select("shipment_id, fee_type_id").in("shipment_id", chunk),
+      supabase.from("shipment_carrier_service_fees").select("shipment_id, pct, base_amount, amount").eq("supplier_id", sup.id).gt("amount", 0).in("shipment_id", chunk),
     ]);
+    for (const v of (vRes.data ?? []) as { shipment_id: string; pct: number; base_amount: number; amount: number }[]) service.set(v.shipment_id, v);
     if (cRes.error) throw cRes.error;
     if (pRes.error) throw pRes.error;
     if (fRes.error) throw fRes.error;
@@ -452,7 +456,8 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
   }
 
   const [extra, trip, billing] = await Promise.all([dispatchExtraColumns(supabase, perms, rowsIn), loadTripExtras(supabase, rowsIn, false), loadBilling(supabase, rowsIn)]);
-  const catalog = buildCatalog(extra.columns, feeTypes, CARRIER_BASE_COLUMNS);
+  // Nhà xe không thu phí dịch vụ trong kỳ: bỏ hẳn các cột phí dịch vụ khỏi bảng kê
+  const catalog = buildCatalog(extra.columns, feeTypes, service.size ? CARRIER_BASE_COLUMNS : CARRIER_BASE_COLUMNS.filter((c) => !c.key.startsWith("c_service_")));
   const feeName = new Map(feeTypes.map((t) => [t.id, t.name]));
   const feeOrder = new Map(feeTypes.map((t, i) => [t.name, i]));
   const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
@@ -472,6 +477,7 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
     const frTotal = sum(fr);
     const qty = fr.filter((l) => l.quantity != null);
     const pm = pay.get(r.id);
+    const svc = service.get(r.id);
     const byFee: Record<string, number> = {};
     for (const l of ls) {
       const t = surOf.get(l) ?? l.fee_type_id;
@@ -511,7 +517,10 @@ export async function loadCarrierStatement(supabase: SupabaseClient, perms: Set<
       c_pass_through: sum(ls.filter((l) => l.cost_kind === "pass_through" && !isSur(l))),
       c_loading: sum(ls.filter(isLoading)),
       c_other: sum(ls.filter((l) => l.cost_kind === "other" && !isLoading(l) && !isSur(l))),
-      c_total: sum(ls),
+      c_service_base: svc ? Number(svc.base_amount) : null,
+      c_service_pct: svc ? Number(svc.pct) : null,
+      c_service_fee: svc ? -Number(svc.amount) : null,
+      c_total: sum(ls) - Number(svc?.amount ?? 0),
       c_paid: pm ? Number(pm.paid_amount) : null,
       c_remaining: pm ? Number(pm.remaining_amount) : null,
       c_pay_status: pm ? (PAY_LABEL[pm.pay_status] ?? pm.pay_status) : ls.length ? null : PAY_LABEL.no_cost,
