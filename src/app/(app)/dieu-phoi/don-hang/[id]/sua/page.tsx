@@ -15,6 +15,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { parseDriverAppSettings } from "@/lib/driver-link/settings";
 import { stockTargetOptions } from "@/lib/inventory/actions";
+import { carrierFormOptions } from "@/lib/finance/carrier-form-options";
 import { OrderForm, type EditOrderInit, type EditShipmentInit } from "../../../tao-don/order-form";
 
 export const metadata: Metadata = { title: "Sửa đơn hàng" };
@@ -260,7 +261,7 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
     shipments,
   };
 
-  const stockRes = await stockTargetOptions({ orderId: o.id });
+  const [stockRes, carrierOpts] = await Promise.all([stockTargetOptions({ orderId: o.id }), carrierFormOptions(sb, me.permissions)]);
   return (
     <>
       <Link href={ve ?? `/dieu-phoi/don-hang/${o.id}`} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
@@ -285,6 +286,7 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
         <OrderForm
           podPhotoDefault={podPhotoDefault}
           stock={stockRes.ok ? stockRes.data : null}
+          carrierOptions={carrierOpts}
           closeHref={ve ?? `/dieu-phoi/don-hang/${o.id}`}
           returnTo={ve ?? undefined}
           edit={edit}

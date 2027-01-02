@@ -32,6 +32,10 @@ import { shipmentStatus } from "@/lib/status";
 import { normalizeContainerNo } from "@/lib/shipment-container";
 import { containerCheckOk } from "@/lib/paste-orders";
 import { cn } from "@/lib/utils";
+import { CarrierCostPanel } from "./carrier-cost-panel";
+import { carrierLineAmount, carrierLinesError, carrierLinesPayload, copyCarrierLine, newCarrierLine, type CarrierLine } from "@/components/finance/carrier-lines";
+import { saveCarrierCosts } from "@/lib/finance/carrier-actions";
+import type { CarrierFormOptions } from "@/lib/finance/carrier-form-options";
 import { NoteImageFill, type NoteFill } from "./note-image-fill";
 import { searchReferences } from "@/lib/entities/actions";
 import { isPortName } from "@/lib/port";
@@ -90,6 +94,12 @@ type Row = {
   vehicleSource?: VehicleSource;
   /** Nhà thầu 3PL chọn trong khung Xe 3-PL: lưu cả khi chưa chọn xe ("" / không có = không đổi) */
   carrierSupplierId?: string;
+  /** Nhà thầu 3PL đang hiện ở ô Xe (kể cả tự điền theo xe): nhà xe nhận tiền */
+  carrierShownId?: string;
+  /** Chi phí trả 3PL của chuyến mới, ghi sau khi lưu đơn */
+  carrierLines?: CarrierLine[];
+  /** Các khoản của chuyến gốc (nhân bản) hoặc lúc trước khi đổi sang xe nội bộ, điền sẵn khi chọn Xe 3-PL (chưa chọn nhà xe thì không chặn lưu) */
+  carrierTemplate?: CarrierLine[];
   /** keep = chuyến đã có, giữ giá đang lưu (sửa tay được); quote = tìm giá theo bảng giá như lúc tạo */
   priceMode: "keep" | "quote";
   /** Các thông tin dưới chỉ có ở chuyến đã có khi sửa đơn */
@@ -208,6 +218,7 @@ const newRow = (from?: Row, pod = true): Row => ({
   customPrice: from?.customPrice ?? {},
   items: (from?.items ?? []).map((l) => newItem(l)),
   fees: (from?.fees ?? []).map((l) => newFee(l)),
+  carrierTemplate: from?.carrierLines?.length ? from.carrierLines : from?.carrierTemplate,
   stock: from?.stock ?? "",
   priceMode: "quote",
 });
@@ -258,6 +269,20 @@ const rowFromShipment = (s: EditShipmentInit, generalKeys: string[], priceKeys: 
   orig: { vehicleId: s.vehicleId, driverId: s.driverId, day: s.pickupDate },
 });
 
+/** Nhà xe 3PL nhận tiền của chuyến mới ("" = xe nội bộ / chưa chọn) */
+const carrierOf = (r: Row) => (r.vehicleSource === "3pl" ? (r.carrierShownId ?? "") : "");
+/** Chuyến mới nhập chi phí trả 3PL sai / thiếu: câu báo lỗi, null = hợp lệ */
+const carrierError = (rows: Row[]) => {
+  for (const [i, r] of rows.entries()) {
+    if (r.id || r.cancel !== undefined || !r.carrierLines?.length) continue;
+    const err = carrierLinesError(r.carrierLines, carrierOf(r));
+    if (err) return `Chuyến ${i + 1}, phí trả 3PL: ${err}`;
+  }
+  return null;
+};
+/** Trọng lượng (tấn) từ các dòng hàng ĐVT kg, để điền sẵn SL bốc xếp */
+const tonsOf = (items: ItemLine[]) => Math.round(items.reduce((a, l) => a + (/^\s*kg\s*$/i.test(l.unit) ? parseNumberVN(l.quantity, true) || 0 : 0), 0)) / 1000;
+
 /** "2026-10-21T08:00" (giờ VN) -> ISO có múi giờ */
 // Chỉ nhập ngày: nhận hàng tính từ đầu ngày, giao dự kiến tính tới cuối ngày (giao trong ngày đó là đúng hạn)
 const startIso = (v: string) => (v ? `${v.slice(0, 10)}T00:00:00+07:00` : "");
@@ -296,7 +321,10 @@ export function OrderForm({
   podPhotoDefault = true,
   duplicateOf,
   stock,
+  carrierOptions = null,
 }: {
+  /** Nhập chi phí trả 3PL ngay khi tạo chuyến; null = không có quyền xem 3PL */
+  carrierOptions?: CarrierFormOptions | null;
   /** Ô "Kho GHA" (nhập vào / xuất từ GHA1, GHA2): chỉ người có quyền lập phiếu kho */
   stock?: StockTargetOptions | null;
   /** Sửa đơn: mở sẵn một chuyến mới giống chuyến này (nút Nhân bản ở trang chuyến / Quản lý chuyến) */
@@ -360,6 +388,22 @@ export function OrderForm({
       if (!res.ok) errs.push(`Chuyến ${i + 1}: ${res.error}`);
     }
     if (errs.length) toast.warning(`Đã lưu đơn nhưng chưa lưu được vị trí kho GHA. ${errs.join(" ")}`, { duration: 15000 });
+  };
+  /** Ghi chi phí trả 3PL của các chuyến vừa tạo; lỗi chỉ cảnh báo vì đơn đã lưu */
+  const saveCarrier = async (ids: (string | undefined)[]) => {
+    if (!carrierOptions) return;
+    const errs: string[] = [];
+    for (const [i, r] of rows.entries()) {
+      const sid = ids[i];
+      if (!sid || r.id || r.cancel !== undefined || !r.carrierLines?.some((l) => carrierLineAmount(l) > 0)) continue;
+      try {
+        const res = await saveCarrierCosts({ shipmentId: sid, supplierId: carrierOf(r) || null, lines: carrierLinesPayload(r.carrierLines) });
+        if (!res.ok) errs.push(`Chuyến ${i + 1}: ${res.error}`);
+      } catch {
+        errs.push(`Chuyến ${i + 1}: mất kết nối.`);
+      }
+    }
+    if (errs.length) toast.warning(`Đã lưu đơn nhưng chưa lưu được phí trả 3PL. ${errs.join(" ")} Bấm Nhập cước ở Điều phối để nhập lại.`, { duration: 20000 });
   };
   const [orderCustom, setOrderCustom] = useState<Record<string, unknown>>(() =>
     edit
@@ -428,6 +472,8 @@ export function OrderForm({
     if (busy >= 0) return void toast.error(`Chuyến ${busy + 1}: xe đã có chuyến cùng ngày, tích "Vẫn giao cho xe này" và nhập thứ tự chuyến của xe.`);
     const noReason = rows.findIndex((r) => r.cancel !== undefined && r.cancel.trim().length < 3);
     if (noReason >= 0) return void toast.error(`Chuyến ${noReason + 1}: nhập lý do hủy (ít nhất 3 ký tự).`);
+    const costErr = carrierError(rows);
+    if (costErr) return void toast.error(costErr, { duration: 8000 });
     start(async () => {
       const r = await updateOrderFull({
         orderId: e.id,
@@ -462,6 +508,7 @@ export function OrderForm({
       }
       if (fileErrors.length) toast.warning(fileErrors.join(" "), { duration: 15000 });
       await saveStock(rows.map((s, i) => s.id ?? newIds.get(i)));
+      await saveCarrier(rows.map((s, i) => (s.id ? undefined : newIds.get(i))));
       const extra = [r.data.created ? `thêm ${r.data.created} chuyến` : "", r.data.cancelled ? `hủy ${r.data.cancelled} chuyến` : ""].filter(Boolean).join(", ");
       toast.success(`Đã lưu đơn ${e.code}${extra ? ` (${extra})` : ""}.`);
       if (r.data.warning) toast.warning(r.data.warning, { duration: 15000 });
@@ -475,6 +522,8 @@ export function OrderForm({
     if (!order && !customer.id) return void toast.error("Vui lòng chọn khách hàng.");
     const busy = rows.findIndex((r) => r.vehicleDay?.blocked);
     if (busy >= 0) return void toast.error(`Chuyến ${busy + 1}: xe đã có chuyến cùng ngày, tích "Vẫn giao cho xe này" và nhập thứ tự chuyến của xe.`);
+    const costErr = carrierError(rows);
+    if (costErr) return void toast.error(costErr, { duration: 8000 });
     start(async () => {
       const r = await createOrder({
         orderId: order?.id,
@@ -495,6 +544,7 @@ export function OrderForm({
       if (!r.ok || !r.data) return void toast.error(r.ok ? "Không lưu được đơn hàng" : r.error);
       const created = r.data.shipments;
       await saveStock(rows.map((_, i) => created[i]?.id));
+      await saveCarrier(rows.map((_, i) => created[i]?.id));
       const fileErrors: string[] = [];
       for (const [i, s] of rows.entries()) {
         const sid = r.data.shipments[i]?.id;
@@ -635,6 +685,7 @@ export function OrderForm({
           index={i}
           row={row}
           stockBins={stock?.bins ?? null}
+          carrierOptions={carrierOptions}
           customerId={customer.id}
           canCreatePriceList={canCreatePriceList}
           shipmentFields={shipmentFields}
@@ -718,7 +769,9 @@ function ShipmentEditor({
   onRemove,
   onDuplicate,
   stockBins,
+  carrierOptions,
 }: {
+  carrierOptions: CarrierFormOptions | null;
   /** Vị trí kho GHA (chỉ người có quyền lập phiếu kho) */
   stockBins: { id: string; label: string }[] | null;
   index: number;
@@ -1104,7 +1157,27 @@ function ShipmentEditor({
                   shipmentId={row.id}
                   value={row.vehicleId}
                   disabled={!canAssign}
-                  onSourceChange={(src) => onChange(src === "3pl" ? { vehicleSource: src, vehicleDay: undefined } : { vehicleSource: src })}
+                  onSourceChange={(src) =>
+                    onChange(
+                      src === "3pl"
+                        ? {
+                            vehicleSource: src,
+                            vehicleDay: undefined,
+                            // Mở sẵn một dòng Cước 3PL để gõ đơn giá
+                            ...(!row.id && !row.carrierLines?.length 
+                              ? { carrierLines: row.carrierTemplate?.length ? row.carrierTemplate.map(copyCarrierLine) : [newCarrierLine({ description: "Cước 3PL", quantity: "1" })] }
+                              : {}),
+                          }
+                        : {
+                            vehicleSource: src,
+                            // Về xe nội bộ: chỉ giữ bốc xếp có đơn vị riêng; khoản trả nhà xe cất lại, chọn Xe 3-PL lần nữa thì hiện lại
+                            ...(row.carrierLines?.length
+                              ? { carrierLines: row.carrierLines.filter((l) => l.kind === "loading" && l.supplier_id), carrierTemplate: row.carrierLines }
+                              : {}),
+                          },
+                    )
+                  }
+                  onSupplierValue={(sid) => onChange({ carrierShownId: sid })}
                   onSupplierChange={(sid) => onChange({ carrierSupplierId: sid })}
                   onChange={(v) => {
                     onChange({ vehicleId: v });
@@ -1404,6 +1477,25 @@ function ShipmentEditor({
           ) : null}
           {canAddField ? <AddFieldButton module="shipments" customRows={shipmentFieldRows} label="Thêm trường giá (tiền, %, công thức)" /> : null}
         </fieldset>
+
+        {carrierOptions && !row.id ? (
+          <CarrierCostPanel
+            idPrefix={`s${row.key}-cc-`}
+            lines={row.carrierLines ?? []}
+            onLines={(carrierLines) => onChange({ carrierLines })}
+            is3pl={row.vehicleSource === "3pl"}
+            supplierId={carrierOf(row)}
+            options={carrierOptions}
+            tripTons={tonsOf(row.items)}
+            customerPassThrough={row.fees.flatMap((f) => {
+              const t = feeCatalog?.types.find((x) => x.id === f.fee_type_id);
+              const amount = parseNumberVN(f.amount, true) || 0;
+              return amount > 0 && (f.kind ?? t?.fee_kind) === "pass_through"
+                ? [{ fee_type_id: f.fee_type_id, name: t?.name ?? f.label, amount, ref_no: f.ref_no, note: f.note }]
+                : [];
+            })}
+          />
+        ) : null}
       </CardContent>
       {canCreatePriceList ? (
         <EntityFormDialog
