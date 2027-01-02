@@ -13,12 +13,13 @@ import { formatDate, formatNumber } from "@/lib/format";
 import { CARD_KIND_LABEL, isZoneCard, quoteTruck, quoteZone, suggestZones, toNum } from "@/lib/truck-rate";
 import { ZoneRateGrid } from "@/components/pricing/zone-rate-grid";
 import { deleteTruckRateCard } from "@/app/(app)/bang-gia/xe-tai/actions";
-import { getShipmentPriceOptions, type PriceOptions } from "@/lib/pricing/price-actions";
+import { rateVehicleLabel } from "@/lib/pricing/route-rate";
+import { getShipmentPriceOptions, type ContPriceOption, type PriceOptions } from "@/lib/pricing/price-actions";
 
 type Tab = "cont" | "truck" | "route";
 
 /**
- * Bảng giá phù hợp với chuyến (xe cont của khách hàng, xe tải, theo tuyến): bấm "Lấy giá" để điền Đơn giá (chưa dầu) và % hỗ trợ dầu.
+ * Bảng giá phù hợp với chuyến (giá theo tuyến của khách hàng, xe tải, cố định): bấm "Lấy giá" để điền Đơn giá (chưa dầu) và % hỗ trợ dầu.
  * Dùng trong khung Nhập cước (Điều phối, Quản lý chuyến xe, chi tiết chuyến).
  */
 export function PricePanel({
@@ -131,6 +132,16 @@ export function PricePanel({
     });
   };
   const choose = onChoose;
+  /** Giá theo tuyến: chuyến và dòng giá khác đơn vị tính (chuyến / tấn) thì quy đổi theo số tấn */
+  const pickRate = (c: ContPriceOption) => {
+    const label = `giá theo tuyến ${c.pickup_name} → ${c.delivery_name}`;
+    const pct = c.fuel_support_rate ?? fuel;
+    if ((c.pricing_unit === "ton") === byTon) return choose(c.unit_price, pct, label);
+    const t = opts?.shipment.tons ?? null;
+    if (!t) return void toast.error("Chuyến chưa có trọng lượng (tấn) để quy đổi đơn giá.");
+    if (byTon) return choose(Math.round(c.unit_price / t), pct, `${label} (${formatNumber(c.unit_price)}/chuyến ÷ ${formatNumber(t)} tấn)`);
+    choose(Math.round(c.unit_price * t), pct, `${label} (${formatNumber(c.unit_price)}/tấn × ${formatNumber(t)} tấn)`);
+  };
 
   if (err)
     return (
@@ -155,15 +166,15 @@ export function PricePanel({
       </p>
       {opts.missingTables ? (
         <Alert>
-          <AlertDescription>Chưa có bảng giá xe tải / xe cont: cần chạy file nâng cấp SQL 9022 trong Supabase.</AlertDescription>
+          <AlertDescription>Chưa có giá theo tuyến / bảng giá xe tải: cần chạy file SQL 9076 (và 9022 nếu chưa chạy) trong Supabase.</AlertDescription>
         </Alert>
       ) : null}
       <div className="flex flex-wrap gap-1 border-b">
         {(
           [
-            ["cont", `Xe cont (${opts.cont.filter((c) => c.match > 0).length}/${opts.cont.length})`],
+            ["cont", `Giá theo tuyến (${opts.cont.filter((c) => c.match > 0).length}/${opts.cont.length})`],
             ["truck", `Xe tải (${opts.truckCards.length})`],
-            ["route", `Theo tuyến (${opts.routePrices.length})`],
+            ["route", `Bảng giá cố định (${opts.routePrices.length})`],
           ] as const
         ).map(([k, l]) => (
           <button
@@ -186,7 +197,7 @@ export function PricePanel({
                   <th>Điểm nhận</th>
                   <th>Điểm giao</th>
                   <th>Điểm hạ rỗng</th>
-                  <th>Cont</th>
+                  <th>Loại xe</th>
                   <th className="!text-right">Đơn giá chưa dầu</th>
                   <th className="!text-right">% dầu</th>
                   <th className="!text-right">Số chuyến</th>
@@ -199,9 +210,9 @@ export function PricePanel({
                     <td>{c.pickup_name}</td>
                     <td>{c.delivery_name}</td>
                     <td>{c.empty_return_name ?? "–"}</td>
-                    <td>{c.container_size ? `${c.container_size}'` : "–"}</td>
-                    <td className="text-right font-semibold tabular-nums">{formatNumber(c.unit_price)}</td>
-                    <td className="text-right tabular-nums">{c.fuel_support_rate === null ? "–" : `${formatNumber(c.fuel_support_rate)}%`}</td>
+                    <td>{rateVehicleLabel(c)}</td>
+                    <td className="text-right font-semibold tabular-nums">{formatNumber(c.unit_price)}{c.pricing_unit === "ton" ? "/tấn" : ""}</td>
+                    <td className="text-right tabular-nums">{c.fuel_support_rate === null ? "chung" : `${formatNumber(c.fuel_support_rate)}%`}</td>
                     <td className="text-right tabular-nums">{formatNumber(c.trip_count)}</td>
                     <td className="text-right whitespace-nowrap">
                       {c.match === 3 ? (
@@ -216,7 +227,7 @@ export function PricePanel({
                       <Button
                         size="sm"
                         variant={c.match === 3 ? "default" : "outline"}
-                        onClick={() => choose(c.unit_price, c.fuel_support_rate ?? fuel, `bảng giá xe cont ${c.pickup_name} → ${c.delivery_name}`)}
+                        onClick={() => pickRate(c)}
                       >
                         Lấy giá
                       </Button>
@@ -227,7 +238,7 @@ export function PricePanel({
             </table>
           </div>
         ) : (
-          <EmptyNote href="/bang-gia/xe-cont" text="Khách hàng này chưa có bảng giá xe cont." link="Lấy giá từ chuyến đã chạy" />
+          <EmptyNote href="/bang-gia/theo-tuyen" text="Khách hàng này chưa có giá theo tuyến." link="Lấy giá từ chuyến đã chạy" />
         )
       ) : null}
 
@@ -392,7 +403,7 @@ export function PricePanel({
                     {p.effective_to ? ` – ${formatDate(p.effective_to)}` : ""}
                   </td>
                   <td className="text-right">
-                    <Button size="sm" variant="outline" onClick={() => choose(p.unit_price, p.fuel_support_rate ?? fuel, `bảng giá theo tuyến ${p.code}`)}>
+                    <Button size="sm" variant="outline" onClick={() => choose(p.unit_price, p.fuel_support_rate ?? fuel, `bảng giá ${p.code}`)}>
                       Lấy giá
                     </Button>
                   </td>
@@ -401,7 +412,7 @@ export function PricePanel({
             </tbody>
           </table>
         ) : (
-          <EmptyNote href="/bang-gia" text="Không có bảng giá theo tuyến khớp với chuyến này." link="Mở bảng giá theo tuyến" />
+          <EmptyNote href="/bang-gia" text="Không có bảng giá cố định khớp với chuyến này." link="Mở bảng giá cố định" />
         )
       ) : null}
     </div>
