@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { PackageOpen, Receipt, Scale } from "lucide-react";
+import { PackageOpen, Receipt } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -124,7 +124,7 @@ export function MissingFees({ rows, view, canEdit, canLoading, canItems, itemsSe
       {
         key: "tons",
         label: "Tấn",
-        width: 120,
+        width: 90,
         align: "right",
         kind: "number",
         value: (r) => Number(r.tons),
@@ -135,14 +135,14 @@ export function MissingFees({ rows, view, canEdit, canLoading, canItems, itemsSe
             <Button
               size="sm"
               variant="outline"
-              className="h-7 border-red-400 px-2 text-red-700 dark:text-red-300"
+              className="h-7 whitespace-nowrap border-red-400 px-1.5 text-xs text-red-700 dark:text-red-300"
               title={`Chuyến ${r.no_weight}`}
               onClick={(e) => {
                 e.stopPropagation();
                 setWeigh(r);
               }}
             >
-              <Scale /> Nhập số KG
+              Nhập KG
             </Button>
           ) : (
             <span className="text-red-700 dark:text-red-300" title={`Chuyến ${r.no_weight}`}>

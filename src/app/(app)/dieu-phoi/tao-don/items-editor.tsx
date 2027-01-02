@@ -160,7 +160,7 @@ export function ItemsEditor({
     <div className="space-y-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-medium">
-          Hàng hóa (mã hàng) <span className="font-normal text-muted-foreground">· không bắt buộc, dùng khi khách yêu cầu kê từng mã hàng</span>
+          Hàng hóa (mã hàng) <span className="font-normal text-muted-foreground">· nhập Số lượng để chuyến có trọng tải</span>
         </div>
         {headerExtra}
         <div className="flex flex-wrap gap-1">
