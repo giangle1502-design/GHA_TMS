@@ -53,6 +53,8 @@ export function VehicleSourcePicker({
   const [allVehicles, setAllVehicles] = useState(!!multiCarrier);
   /** Đã lấy được nhà thầu ghi ở chuyến (ưu tiên hơn nhà thầu mặc định của xe) */
   const fromShipment = useRef(false);
+  /** Người dùng tự chọn nhà thầu: chọn xe của nhà thầu khác (ô "mọi nhà thầu") không đổi nhà thầu của chuyến */
+  const pickedSupplier = useRef(false);
   const checked = useRef<string>("");
   const notify = useRef(onSourceChange);
   const notifySupplier = useRef(onSupplierValue);
@@ -96,7 +98,7 @@ export function VehicleSourcePicker({
         if (r.data.supplierId && !fromShipment.current) {
           const sid = r.data.supplierId;
           // Xe chạy cho nhiều 3PL: chỉ dùng nhà thầu mặc định của xe khi chưa chọn nhà thầu
-          setSupplier((cur) => (cur.id === sid || (multiCarrier && cur.id) ? cur : { id: sid, label: "" }));
+          setSupplier((cur) => (cur.id === sid || ((multiCarrier || pickedSupplier.current) && cur.id) ? cur : { id: sid, label: "" }));
         }
         notify.current?.(s);
       }
@@ -117,6 +119,7 @@ export function VehicleSourcePicker({
 
   function pickSupplier(id: string, label: string) {
     if (id === supplier.id) return;
+    pickedSupplier.current = Boolean(id);
     setSupplier({ id, label });
     onSupplierChange?.(id);
     // Đổi nhà thầu thì bỏ xe của nhà thầu cũ (trừ khi xe chạy cho nhiều 3PL)

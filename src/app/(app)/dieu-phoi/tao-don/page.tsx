@@ -10,6 +10,7 @@ import { loadCustomFields, visibleCustomRows } from "@/lib/entities/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { parseDriverAppSettings } from "@/lib/driver-link/settings";
 import { stockTargetOptions } from "@/lib/inventory/actions";
+import { carrierFormOptions } from "@/lib/finance/carrier-form-options";
 import { OrderForm } from "./order-form";
 
 export const metadata: Metadata = { title: "Tạo đơn hàng" };
@@ -37,7 +38,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ d
     const c = data.customers as unknown as { name: string } | null;
     order = { id: data.id, code: data.order_code, customerId: data.customer_id, customerName: c?.name ?? "" };
   }
-  const stockRes = await stockTargetOptions({});
+  const [stockRes, carrierOpts] = await Promise.all([stockTargetOptions({}), carrierFormOptions(sb, me.permissions)]);
   return (
     <>
       <Link href={order ? `/dieu-phoi/don-hang/${order.id}` : "/dieu-phoi"} className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
@@ -61,6 +62,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ d
       <OrderForm
         podPhotoDefault={podPhotoDefault}
         stock={stockRes?.ok ? stockRes.data : null}
+        carrierOptions={carrierOpts}
         closeHref={order ? `/dieu-phoi/don-hang/${order.id}` : "/dieu-phoi"}
         order={order}
         canCreatePriceList={me.permissions.has("price_lists.create")}
