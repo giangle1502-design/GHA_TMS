@@ -12,24 +12,37 @@ import type { CustomFieldRow, FieldDef } from "@/lib/entities/types";
 import { AddOptionButton, useFieldOptions } from "@/components/entities/add-option";
 import { createClient } from "@/lib/supabase/client";
 import { autoBagCount } from "@/lib/bags";
+import { linesTons, missingWeightReason, type WeightLine } from "@/lib/trip-weight";
 
 type Product = { code: string; name: string; unit: string | null; kg_per_unit: number | null; kg_per_bag: number | null };
 let productCache: Promise<Product[]> | null = null;
+
+async function loadProducts(): Promise<Product[]> {
+  productCache ??= (async () => {
+    const { data, error } = await createClient().from("products").select("code, name, unit, kg_per_unit, kg_per_bag").eq("status", "active").order("code").limit(10000);
+    if (error) {
+      productCache = null;
+      return [];
+    }
+    return (data ?? []) as Product[];
+  })();
+  return productCache;
+}
+
+const weightLine = (l: ItemLine, p: Product | undefined): WeightLine => ({ item_code: l.item_code, item_name: l.item_name, quantity: l.quantity, unit: p?.unit || l.unit, kg_per_unit: p?.kg_per_unit ?? null });
+
+/** Vì sao từng chuyến chưa có trọng tải (null = đã có), để hỏi lại trước khi lưu đơn */
+export async function weightGaps(list: ItemLine[][]): Promise<(string | null)[]> {
+  const byCode = new Map((await loadProducts()).map((p) => [norm(p.code), p]));
+  return list.map((lines) => missingWeightReason(lines.map((l) => weightLine(l, byCode.get(norm(l.item_code))))));
+}
 
 /** Danh mục mã hàng (đang dùng) để gợi ý khi nhập Mã hàng / Tên hàng; tải một lần mỗi phiên */
 function useProducts() {
   const [list, setList] = useState<Product[]>([]);
   useEffect(() => {
-    productCache ??= (async () => {
-      const { data, error } = await createClient().from("products").select("code, name, unit, kg_per_unit, kg_per_bag").eq("status", "active").order("code").limit(10000);
-      if (error) {
-        productCache = null;
-        return [];
-      }
-      return (data ?? []) as Product[];
-    })();
     let alive = true;
-    void productCache.then((d) => alive && setList(d));
+    void loadProducts().then((d) => alive && setList(d));
     return () => {
       alive = false;
     };
@@ -60,7 +73,7 @@ export const itemsPayload = (lines: ItemLine[]) =>
 const SYSTEM_COLS = [
   { key: "item_code", label: "Mã hàng", width: "min-w-56", placeholder: "VD: MH001" },
   { key: "item_name", label: "Tên hàng", width: "min-w-48", placeholder: "VD: Thép cuộn" },
-  { key: "quantity", label: "Số lượng", width: "w-24", placeholder: "0" },
+  { key: "quantity", label: "Số lượng", width: "w-24", placeholder: "Nhập số" },
   { key: "unit", label: "ĐVT", width: "w-20", placeholder: "kiện" },
   { key: "bag_count", label: "Số bao", width: "w-24", placeholder: "" },
   { key: "note", label: "Ghi chú", width: "min-w-40", placeholder: "" },
@@ -125,6 +138,11 @@ export function ItemsEditor({
   const bagsOf = (l: ItemLine) => autoBags(l) ?? parseNumberVN(l.bag_count) ?? null;
   const totalBags = value.reduce((a, l) => a + (bagsOf(l) ?? 0), 0);
   const sumOf = (f: FieldDef) => value.reduce((a, l) => a + (f.type === "formula" ? (computeFormula(f.formula, lineVars(l)) ?? 0) : (parseNumberVN(l.custom[f.key], f.type === "currency") ?? 0)), 0);
+
+  const weightLines = value.map((l) => weightLine(l, byCode.get(norm(l.item_code))));
+  const noWeight = missingWeightReason(weightLines);
+  /** Dòng đã có mã/tên hàng mà chưa có số lượng: tô đỏ ô Số lượng */
+  const needQty = (l: ItemLine) => Boolean(l.item_code.trim() || l.item_name.trim()) && !((parseNumberVN(l.quantity) ?? 0) > 0);
 
   function applyPaste() {
     const lines = (paste ?? "")
@@ -204,7 +222,8 @@ export function ItemsEditor({
                         <Input
                           aria-label={`${c.sys.label} dòng ${i + 1}`}
                           id={i === 0 ? `${idPrefix}${c.key}` : undefined}
-                          className={`h-8 ${c.key === "unit" && byCode.has(norm(l.item_code)) ? "bg-muted/50" : ""}`}
+                          className={`h-8 ${c.key === "unit" && byCode.has(norm(l.item_code)) ? "bg-muted/50" : ""} ${c.key === "quantity" && needQty(l) ? "border-red-500 bg-red-50 dark:bg-red-950/40" : ""}`}
+                          aria-invalid={c.key === "quantity" && needQty(l) ? true : undefined}
                           inputMode={c.key === "quantity" || c.key === "bag_count" ? "decimal" : undefined}
                           placeholder={i === 0 ? c.sys.placeholder : undefined}
                           value={l[c.key as SysKey]}
@@ -255,6 +274,15 @@ export function ItemsEditor({
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">Chưa có dòng hàng nào. Bấm “Thêm dòng” để nhập từng mã hàng, hoặc “Dán từ Excel” để dán nhiều dòng cùng lúc.</p>
+      )}
+      {noWeight ? (
+        <p role="status" className="text-sm font-medium text-red-700 dark:text-red-300">
+          Chưa có trọng tải: {noWeight}.
+        </p>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Trọng tải: <b>{formatNumber(linesTons(weightLines))} tấn</b>
+        </p>
       )}
       {canAddField ? <AddFieldButton module="shipment_items" customRows={fieldRows} label="Thêm cột (VD: Số seal, Trọng lượng, Thành tiền)" /> : null}
 

@@ -344,6 +344,7 @@ export function PasteOrders({ catalog: initialCatalog }: { catalog: PasteCatalog
       if (cont.length > 30) errors.push("Số cont quá 30 ký tự");
       else if (cont && !containerCheckOk(cont)) warnings.push(`Số cont ${cont} sai chữ số kiểm tra, xem lại`);
       if (!cont && template === "theo_doi") warnings.push("Không có số cont");
+      if (qty !== null ? !(qty > 0) : !r.so_luong) warnings.push("Chưa có số lượng (KG): chuyến sẽ không có trọng tải");
       if (existing.has(cont)) warnings.push(`Cont ${cont} đã có ở chuyến ${existing.get(cont)}`);
       if (looksDelivered(r.tinh_trang)) warnings.push(`Tình trạng "${r.tinh_trang}"`);
       if (unsure) {

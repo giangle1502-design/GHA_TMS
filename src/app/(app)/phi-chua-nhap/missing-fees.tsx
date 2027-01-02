@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { PackageOpen, Receipt } from "lucide-react";
+import { PackageOpen, Receipt, Scale } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { formatDate, formatNumber, formatVND } from "@/lib/format";
 import { downloadXlsx } from "@/lib/xlsx-client";
 import { SHIPMENT_STATUS } from "@/lib/status";
 import type { TableViewConfig } from "@/lib/entities/types";
+import { WeightDialog, type ItemsSetup } from "./weight-dialog";
 
 export type MissingFeeRow = {
   id: string;
@@ -28,6 +29,8 @@ export type MissingFeeRow = {
   route_label: string | null;
   container_no: string | null;
   tons: number;
+  /** Vì sao chuyến chưa có trọng tải; trống = đã có */
+  no_weight?: string | null;
   loading_revenue: number;
   missing_loading: boolean;
   missing_pass_through: boolean;
@@ -39,7 +42,8 @@ type Open = { id: string; code: string; tab: "customer" | "carrier" };
 const statusLabel = (v: string) => SHIPMENT_STATUS.find((o) => o.value === v)?.label ?? v;
 const missingText = (r: MissingFeeRow) => [r.missing_loading ? "Bốc xếp" : "", r.missing_pass_through ? "Chi hộ" : ""].filter(Boolean).join(", ");
 
-export function MissingFees({ rows, view, canEdit, canLoading }: { rows: MissingFeeRow[]; view: TableViewConfig | null; canEdit: boolean; canLoading: boolean }) {
+export function MissingFees({ rows, view, canEdit, canLoading, canItems, itemsSetup }: { rows: MissingFeeRow[]; view: TableViewConfig | null; canEdit: boolean; canLoading: boolean; canItems: boolean; itemsSetup: ItemsSetup }) {
+  const [weigh, setWeigh] = useState<MissingFeeRow | null>(null);
   const [kind, setKind] = useState<Kind>("");
   const [open, setOpen] = useState<Open | null>(null);
   const shown = rows.filter((r) => (kind === "loading" ? r.missing_loading : kind === "pass_through" ? r.missing_pass_through : true));
@@ -117,13 +121,41 @@ export function MissingFees({ rows, view, canEdit, canLoading }: { rows: Missing
       { key: "driver_name", label: "Tài xế", width: 150, value: (r) => r.driver_name },
       { key: "carrier_name", label: "Nhà xe 3PL", width: 160, value: (r) => r.carrier_name },
       { key: "container_no", label: "Số cont", width: 120, value: (r) => r.container_no },
-      { key: "tons", label: "Tấn", width: 80, align: "right", kind: "number", value: (r) => Number(r.tons), render: (r) => formatNumber(Math.round(Number(r.tons) * 1000) / 1000) },
+      {
+        key: "tons",
+        label: "Tấn",
+        width: 120,
+        align: "right",
+        kind: "number",
+        value: (r) => Number(r.tons),
+        render: (r) =>
+          !r.no_weight ? (
+            formatNumber(Math.round(Number(r.tons) * 1000) / 1000)
+          ) : canItems && r.status !== "closed" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 border-red-400 px-2 text-red-700 dark:text-red-300"
+              title={`Chuyến ${r.no_weight}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setWeigh(r);
+              }}
+            >
+              <Scale /> Nhập số KG
+            </Button>
+          ) : (
+            <span className="text-red-700 dark:text-red-300" title={`Chuyến ${r.no_weight}`}>
+              Chưa có
+            </span>
+          ),
+      },
       { key: "loading_revenue", label: "Thu bốc xếp", width: 120, align: "right", kind: "number", value: (r) => Number(r.loading_revenue), render: (r) => formatVND(r.loading_revenue) },
       { key: "status", label: "Trạng thái", width: 140, value: (r) => statusLabel(r.status) },
       { key: "order_code", label: "Đơn hàng", width: 130, value: (r) => r.order_code },
       { key: "report_date", label: "Ngày hoàn thành", width: 110, kind: "date", value: (r) => r.report_date, render: (r) => formatDate(r.report_date) },
     ],
-    [canEdit, canLoading],
+    [canEdit, canLoading, canItems],
   );
 
   // Bấm dòng: mở khung nhập phần còn thiếu đầu tiên
@@ -177,6 +209,7 @@ export function MissingFees({ rows, view, canEdit, canLoading }: { rows: Missing
         }
       />
       {open ? <QuickFreightDialog shipmentId={open.id} code={open.code} initialTab={open.tab} onClose={() => setOpen(null)} /> : null}
+      {weigh ? <WeightDialog shipmentId={weigh.id} code={weigh.shipment_code} reason={weigh.no_weight ?? ""} setup={itemsSetup} onClose={() => setWeigh(null)} /> : null}
     </>
   );
 }
