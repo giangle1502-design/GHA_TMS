@@ -8,6 +8,23 @@ import { parseNumberVN } from "@/lib/entities/record";
 import { formatNumber, formatVND } from "@/lib/format";
 import { CARRIER_KIND_LABEL, type CarrierKind } from "@/lib/finance/carrier-kind";
 
+export type CarrierCost = {
+  line_no: number;
+  cost_kind: CarrierKind;
+  fee_type_id: string | null;
+  description: string;
+  quantity: number | null;
+  unit_price: number | null;
+  /** % hỗ trợ dầu của dòng cước (CSDL 9020) */
+  fuel_pct?: number | null;
+  amount: number;
+  ref_no: string | null;
+  note: string | null;
+  supplier_id?: string | null;
+  supplier?: { name: string } | null;
+  fee_type?: { name: string; is_loading?: boolean } | null;
+};
+
 /** Phí chi hộ thu khách của chuyến: chép sang làm khoản chi hộ trả 3PL */
 export type CustomerPassThrough = { fee_type_id: string; name: string; amount: number; ref_no: string | null; note: string | null };
 
@@ -33,7 +50,7 @@ export type CarrierLine = {
 type Line = CarrierLine;
 
 let seq = 0;
-export const numberText = (v: number | null | undefined) => (v === null || v === undefined ? "" : formatNumber(Number(v)));
+const txt = (v: number | null | undefined) => (v === null || v === undefined ? "" : formatNumber(Number(v)));
 export const newCarrierLine = (p: Partial<Line> = {}): Line => ({
   key: ++seq,
   kind: "freight",
@@ -66,6 +83,24 @@ export const carrierLineAmount = (l: Line) => {
   const fuel = l.kind === "freight" ? (n(l.fuel_pct) ?? 0) : 0;
   return Math.round(q * p * (1 + fuel / 100));
 };
+/** Các khoản 3PL đã lưu của chuyến → dòng nhập */
+export const carrierLinesFromCosts = (costs: CarrierCost[]): Line[] =>
+  costs.map((c) =>
+    newCarrierLine({
+      kind: c.fee_type?.is_loading ? "loading" : c.cost_kind,
+      supplier_id: c.supplier_id ?? "",
+      supplier_label: c.supplier?.name ?? "",
+      fee_type_id: c.fee_type_id ?? "",
+      fee_label: c.fee_type?.name ?? "",
+      description: c.description,
+      quantity: txt(c.quantity),
+      unit_price: txt(c.unit_price),
+      fuel_pct: txt(c.fuel_pct),
+      amount: txt(c.amount),
+      ref_no: c.ref_no ?? "",
+      note: c.note ?? "",
+    }),
+  );
 const pctText = (v: number | null) => (v === null ? "" : formatNumber(v));
 
 /** Dòng bốc xếp 3PL mới: SL = trọng lượng chuyến (tấn), đơn giá mặc định trong Cấu hình */
@@ -215,7 +250,7 @@ export function CarrierLinesEditor({
               <div className="grid gap-1 sm:grid-cols-2">
                 <div>
                   <ReferenceSelect
-                    id={`${idPrefix}vendor-${l.key}`}
+                    id={`${idPrefix}vendor-${i + 1}`}
                     refKey="suppliers"
                     value={l.supplier_id}
                     initialLabel={l.supplier_label}
@@ -246,7 +281,7 @@ export function CarrierLinesEditor({
             ) : l.kind === "pass_through" ? (
               <div>
                 <ReferenceSelect
-                  id={`${idPrefix}fee-${l.key}`}
+                  id={`${idPrefix}fee-${i + 1}`}
                   refKey="fee_types"
                   value={l.fee_type_id}
                   initialLabel={l.fee_label}

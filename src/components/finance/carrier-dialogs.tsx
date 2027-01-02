@@ -18,29 +18,14 @@ import {
   CarrierLinesEditor,
   loadingLine,
   newCarrierLine as newLine,
-  numberText as txt,
+  carrierLinesFromCosts,
+  type CarrierCost,
   type CarrierLine as Line,
   type CustomerPassThrough,
 } from "./carrier-lines";
-export type { CustomerPassThrough };
+export type { CarrierCost, CustomerPassThrough };
 export type { CarrierKind };
 
-export type CarrierCost = {
-  line_no: number;
-  cost_kind: CarrierKind;
-  fee_type_id: string | null;
-  description: string;
-  quantity: number | null;
-  unit_price: number | null;
-  /** % hỗ trợ dầu của dòng cước (CSDL 9020) */
-  fuel_pct?: number | null;
-  amount: number;
-  ref_no: string | null;
-  note: string | null;
-  supplier_id?: string | null;
-  supplier?: { name: string } | null;
-  fee_type?: { name: string; is_loading?: boolean } | null;
-};
 
 /** Nhập cước, chi hộ, chi phí khác phải trả nhà xe 3PL của chuyến */
 export function CarrierCostsDialog(props: {
@@ -99,25 +84,7 @@ export function CarrierCostsDialog(props: {
     loadSupplierFuel(props.supplierId ?? "", props.costs.length ? "none" : "empty");
     setInvoice(props.invoiceNo ?? "");
     setDue(props.dueDate ?? "");
-    const existing =
-      props.costs.length
-        ? props.costs.map((c) =>
-            newLine({
-              kind: c.fee_type?.is_loading ? "loading" : c.cost_kind,
-              supplier_id: c.supplier_id ?? "",
-              supplier_label: c.supplier?.name ?? "",
-              fee_type_id: c.fee_type_id ?? "",
-              fee_label: c.fee_type?.name ?? "",
-              description: c.description,
-              quantity: txt(c.quantity),
-              unit_price: txt(c.unit_price),
-              fuel_pct: txt(c.fuel_pct),
-              amount: txt(c.amount),
-              ref_no: c.ref_no ?? "",
-              note: c.note ?? "",
-            }),
-          )
-        : [];
+    const existing = carrierLinesFromCosts(props.costs);
     if (props.startLoading && loadingTypes.length) {
       // Chưa có khoản bốc xếp: thêm sẵn một dòng để chọn đơn vị bốc xếp; có rồi thì giữ nguyên (thêm đơn vị khác bằng nút Thêm bốc xếp 3PL)
       setLines(existing.some((l) => l.kind === "loading") ? existing : [...existing, newLoadingLine()]);

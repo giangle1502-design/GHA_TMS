@@ -33,9 +33,10 @@ import { normalizeContainerNo } from "@/lib/shipment-container";
 import { containerCheckOk } from "@/lib/paste-orders";
 import { cn } from "@/lib/utils";
 import { CarrierCostPanel } from "./carrier-cost-panel";
-import { carrierLineAmount, carrierLinesError, carrierLinesPayload, copyCarrierLine, newCarrierLine, type CarrierLine } from "@/components/finance/carrier-lines";
+import { carrierLinesError, carrierLinesPayload, carrierLinesFromCosts, copyCarrierLine, newCarrierLine, type CarrierLine } from "@/components/finance/carrier-lines";
 import { saveCarrierCosts } from "@/lib/finance/carrier-actions";
-import type { CarrierFormOptions } from "@/lib/finance/carrier-form-options";
+import { mirrorPassThrough } from "@/lib/finance/pass-mirror";
+import type { CarrierFormOptions, SavedCarrier } from "@/lib/finance/carrier-form-options";
 import { NoteImageFill, type NoteFill } from "./note-image-fill";
 import { searchReferences } from "@/lib/entities/actions";
 import { isPortName } from "@/lib/port";
@@ -96,8 +97,10 @@ type Row = {
   carrierSupplierId?: string;
   /** Nhà thầu 3PL đang hiện ở ô Xe (kể cả tự điền theo xe): nhà xe nhận tiền */
   carrierShownId?: string;
-  /** Chi phí trả 3PL của chuyến mới, ghi sau khi lưu đơn */
+  /** Chi phí trả 3PL của chuyến, ghi sau khi lưu đơn */
   carrierLines?: CarrierLine[];
+  /** Chuyến đã có: chi phí 3PL đang lưu (không có = không được xem, không hiện khung) */
+  carrierSaved?: SavedCarrier & { lines: ReturnType<typeof carrierLinesPayload>; fees: FeeLine[] };
   /** Các khoản của chuyến gốc (nhân bản) hoặc lúc trước khi đổi sang xe nội bộ, điền sẵn khi chọn Xe 3-PL (chưa chọn nhà xe thì không chặn lưu) */
   carrierTemplate?: CarrierLine[];
   /** keep = chuyến đã có, giữ giá đang lưu (sửa tay được); quote = tìm giá theo bảng giá như lúc tạo */
@@ -158,6 +161,7 @@ export type EditShipmentInit = {
   fees: Omit<FeeLine, "key">[];
   /** Số tệp hóa đơn chi hộ đã đính kèm theo loại phí */
   feeDocs?: Record<string, number>;
+  carrier?: SavedCarrier;
 };
 
 export type EditOrderInit = {
@@ -223,6 +227,12 @@ const newRow = (from?: Row, pod = true): Row => ({
   priceMode: "quote",
 });
 
+const carrierRow = (s: EditShipmentInit): Partial<Row> => {
+  if (!s.carrier) return {};
+  const lines = carrierLinesFromCosts(s.carrier.costs);
+  return { carrierLines: lines, carrierSaved: { ...s.carrier, lines: carrierLinesPayload(lines), fees: s.fees.map((l) => newFee(l)) } };
+};
+
 /** Dòng chuyến của form từ chuyến đã có (giá giữ nguyên tới khi người dùng đổi tuyến, loại xe hoặc bấm tính lại) */
 const rowFromShipment = (s: EditShipmentInit, generalKeys: string[], priceKeys: string[]): Row => ({
   key: ++seq,
@@ -257,6 +267,7 @@ const rowFromShipment = (s: EditShipmentInit, generalKeys: string[], priceKeys: 
   items: s.items.map((l) => newItem(l)),
   fees: s.fees.map((l) => newFee(l)),
   feeDocs: s.feeDocs,
+  ...carrierRow(s),
   priceMode: "keep",
   id: s.id,
   code: s.code,
@@ -269,12 +280,27 @@ const rowFromShipment = (s: EditShipmentInit, generalKeys: string[], priceKeys: 
   orig: { vehicleId: s.vehicleId, driverId: s.driverId, day: s.pickupDate },
 });
 
-/** Nhà xe 3PL nhận tiền của chuyến mới ("" = xe nội bộ / chưa chọn) */
-const carrierOf = (r: Row) => (r.vehicleSource === "3pl" ? (r.carrierShownId ?? "") : "");
-/** Chuyến mới nhập chi phí trả 3PL sai / thiếu: câu báo lỗi, null = hợp lệ */
+/**
+ * Nhà xe 3PL nhận tiền của chuyến ("" = xe nội bộ / chưa chọn). Chuyến đã có: nhà xe vừa chọn, không thì nhà xe đang lưu
+ * (còn khoản phí thì giữ nhà xe kể cả khi đổi sang xe nội bộ, tới khi người dùng xóa khoản).
+ */
+const carrierOf = (r: Row) => {
+  const is3pl = r.vehicleSource === "3pl";
+  if (!r.carrierSaved) return is3pl ? (r.carrierShownId ?? "") : "";
+  return is3pl || r.carrierLines?.some((l) => l.kind !== "loading") ? r.carrierSupplierId || r.carrierSaved.supplierId || (is3pl ? (r.carrierShownId ?? "") : "") : "";
+};
+/** Khoản 3PL của chuyến có gì cần ghi không (chuyến đã có: chỉ ghi khi đổi khoản hoặc đổi nhà xe) */
+const carrierChanged = (r: Row) => {
+  const now = carrierLinesPayload(r.carrierLines ?? []);
+  if (!r.carrierSaved) return !r.id && now.length > 0;
+  return JSON.stringify(now) !== JSON.stringify(r.carrierSaved.lines) || (now.length > 0 && carrierOf(r) !== r.carrierSaved.supplierId && Boolean(carrierOf(r)));
+};
+const passFees = (fees: FeeLine[], kindOf: (id: string) => string | undefined) =>
+  fees.filter((f) => (f.kind ?? kindOf(f.fee_type_id)) === "pass_through").map((f) => ({ fee_type_id: f.fee_type_id, amount: parseNumberVN(f.amount, true) || 0 }));
+/** Nhập chi phí trả 3PL sai / thiếu: câu báo lỗi, null = hợp lệ */
 const carrierError = (rows: Row[]) => {
   for (const [i, r] of rows.entries()) {
-    if (r.id || r.cancel !== undefined || !r.carrierLines?.length) continue;
+    if (r.cancel !== undefined || !r.carrierLines?.length || (r.id && !carrierChanged(r))) continue;
     const err = carrierLinesError(r.carrierLines, carrierOf(r));
     if (err) return `Chuyến ${i + 1}, phí trả 3PL: ${err}`;
   }
@@ -389,15 +415,23 @@ export function OrderForm({
     }
     if (errs.length) toast.warning(`Đã lưu đơn nhưng chưa lưu được vị trí kho GHA. ${errs.join(" ")}`, { duration: 15000 });
   };
-  /** Ghi chi phí trả 3PL của các chuyến vừa tạo; lỗi chỉ cảnh báo vì đơn đã lưu */
+  const [feeCatalog] = useFeeCatalog();
+  /** Ghi chi phí trả 3PL của các chuyến vừa lưu; lỗi chỉ cảnh báo vì đơn đã lưu */
   const saveCarrier = async (ids: (string | undefined)[]) => {
     if (!carrierOptions) return;
     const errs: string[] = [];
     for (const [i, r] of rows.entries()) {
       const sid = ids[i];
-      if (!sid || r.id || r.cancel !== undefined || !r.carrierLines?.some((l) => carrierLineAmount(l) > 0)) continue;
+      if (!sid || r.cancel !== undefined || !carrierChanged(r)) continue;
+      const kindOf = (id: string) => feeCatalog?.types.find((t) => t.id === id)?.fee_kind;
+      const own = r.carrierSaved;
+      const typed = carrierLinesPayload(r.carrierLines ?? []);
+      const lines =
+        own && !r.billed
+          ? mirrorPassThrough(typed, own.lines, passFees(own.fees, kindOf), passFees(r.fees, kindOf), (id) => feeCatalog?.types.find((t) => t.id === id)?.name ?? "")
+          : typed;
       try {
-        const res = await saveCarrierCosts({ shipmentId: sid, supplierId: carrierOf(r) || null, lines: carrierLinesPayload(r.carrierLines) });
+        const res = await saveCarrierCosts({ shipmentId: sid, supplierId: carrierOf(r) || null, invoiceNo: own?.invoiceNo, dueDate: own?.dueDate, lines });
         if (!res.ok) errs.push(`Chuyến ${i + 1}: ${res.error}`);
       } catch {
         errs.push(`Chuyến ${i + 1}: mất kết nối.`);
@@ -508,7 +542,7 @@ export function OrderForm({
       }
       if (fileErrors.length) toast.warning(fileErrors.join(" "), { duration: 15000 });
       await saveStock(rows.map((s, i) => s.id ?? newIds.get(i)));
-      await saveCarrier(rows.map((s, i) => (s.id ? undefined : newIds.get(i))));
+      await saveCarrier(rows.map((s, i) => s.id ?? newIds.get(i)));
       const extra = [r.data.created ? `thêm ${r.data.created} chuyến` : "", r.data.cancelled ? `hủy ${r.data.cancelled} chuyến` : ""].filter(Boolean).join(", ");
       toast.success(`Đã lưu đơn ${e.code}${extra ? ` (${extra})` : ""}.`);
       if (r.data.warning) toast.warning(r.data.warning, { duration: 15000 });
@@ -1164,20 +1198,25 @@ function ShipmentEditor({
                             vehicleSource: src,
                             vehicleDay: undefined,
                             // Mở sẵn một dòng Cước 3PL để gõ đơn giá
-                            ...(!row.id && !row.carrierLines?.length 
-                              ? { carrierLines: row.carrierTemplate?.length ? row.carrierTemplate.map(copyCarrierLine) : [newCarrierLine({ description: "Cước 3PL", quantity: "1" })] }
+                            ...((!row.id || row.carrierSaved) && !row.carrierLines?.some((l) => l.kind !== "loading")
+                              ? {
+                                  carrierLines: [
+                                    ...(row.carrierTemplate?.length ? row.carrierTemplate : [newCarrierLine({ description: "Cước 3PL", quantity: "1" })]),
+                                    ...(row.carrierLines ?? []).filter((l) => !row.carrierTemplate?.some((t) => t.key === l.key)),
+                                  ].map(copyCarrierLine),
+                                }
                               : {}),
                           }
                         : {
                             vehicleSource: src,
                             // Về xe nội bộ: chỉ giữ bốc xếp có đơn vị riêng; khoản trả nhà xe cất lại, chọn Xe 3-PL lần nữa thì hiện lại
-                            ...(row.carrierLines?.length
+                            ...(!row.id && row.carrierLines?.length
                               ? { carrierLines: row.carrierLines.filter((l) => l.kind === "loading" && l.supplier_id), carrierTemplate: row.carrierLines }
                               : {}),
                           },
                     )
                   }
-                  onSupplierValue={(sid) => onChange({ carrierShownId: sid })}
+                  onSupplierValue={(sid) => (sid || !row.id ? onChange({ carrierShownId: sid }) : undefined)}
                   onSupplierChange={(sid) => onChange({ carrierSupplierId: sid })}
                   onChange={(v) => {
                     onChange({ vehicleId: v });
@@ -1478,12 +1517,13 @@ function ShipmentEditor({
           {canAddField ? <AddFieldButton module="shipments" customRows={shipmentFieldRows} label="Thêm trường giá (tiền, %, công thức)" /> : null}
         </fieldset>
 
-        {carrierOptions && !row.id ? (
+        {carrierOptions && (!row.id || row.carrierSaved) ? (
           <CarrierCostPanel
             idPrefix={`s${row.key}-cc-`}
             lines={row.carrierLines ?? []}
             onLines={(carrierLines) => onChange({ carrierLines })}
-            is3pl={row.vehicleSource === "3pl"}
+            is3pl={row.vehicleSource === "3pl" || Boolean(carrierOf(row))}
+            savedSupplierId={row.carrierSaved?.lines.length ? row.carrierSaved.supplierId : undefined}
             supplierId={carrierOf(row)}
             options={carrierOptions}
             tripTons={tonsOf(row.items)}
