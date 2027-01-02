@@ -21,7 +21,7 @@ import { FORM_SYSTEM_FIELDS, PRICE_SYSTEM_KEYS } from "@/lib/entities/definition
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ItemsEditor, itemsPayload, newItem, weightGaps, type ItemLine } from "./items-editor";
 import { FeesEditor, countFeeFiles, feeTotals, feesPayload, newFee, uploadFeeFiles, useFeeCatalog, type FeeFiles, type FeeLine } from "./fees-editor";
-import { formatNumber, formatVND, todayVN } from "@/lib/format";
+import { formatDate, formatNumber, formatVND, todayVN } from "@/lib/format";
 import { parseNumberVN, systemLabel, systemSettingsOf } from "@/lib/entities/record";
 import { PRICING_UNITS } from "@/lib/status";
 import { VehicleSourcePicker, type VehicleSource } from "@/components/dispatch/vehicle-source-picker";
@@ -41,6 +41,8 @@ import type { CarrierFormOptions, SavedCarrier } from "@/lib/finance/carrier-for
 import { NoteImageFill, type NoteFill } from "./note-image-fill";
 import { searchReferences } from "@/lib/entities/actions";
 import { isPortName } from "@/lib/port";
+import { suggestRouteRates } from "@/lib/pricing/route-rate-actions";
+import { rateUnitLabel, type RateHint, type RateHints } from "@/lib/pricing/route-rate";
 
 type Row = {
   key: number;
@@ -100,6 +102,8 @@ type Row = {
   carrierShownId?: string;
   /** Chi phí trả 3PL của chuyến, ghi sau khi lưu đơn */
   carrierLines?: CarrierLine[];
+  /** Dòng cước 3PL tự điền theo giá tuyến (SQL 9076): còn nguyên số này thì đổi theo tuyến / nhà xe, đã sửa hoặc xóa thì để yên */
+  carrierAuto?: { sig: string; key: number; price: string };
   /** Chuyến đã có: chi phí 3PL đang lưu (không có = không được xem, không hiện khung) */
   carrierSaved?: SavedCarrier & { lines: ReturnType<typeof carrierLinesPayload>; fees: FeeLine[] };
   /** Các khoản của chuyến gốc (nhân bản) hoặc lúc trước khi đổi sang xe nội bộ, điền sẵn khi chọn Xe 3-PL (chưa chọn nhà xe thì không chặn lưu) */
@@ -293,7 +297,8 @@ const carrierOf = (r: Row) => {
 /** Khoản 3PL của chuyến có gì cần ghi không (chuyến đã có: chỉ ghi khi đổi khoản hoặc đổi nhà xe) */
 const carrierChanged = (r: Row) => {
   const now = carrierLinesPayload(r.carrierLines ?? []);
-  if (!r.carrierSaved) return !r.id && now.length > 0;
+  // Đã xóa dòng cước tự điền: vẫn ghi để CSDL không tự lấy giá theo tuyến nữa
+  if (!r.carrierSaved) return !r.id && (now.length > 0 || Boolean(r.carrierAuto));
   return JSON.stringify(now) !== JSON.stringify(r.carrierSaved.lines) || (now.length > 0 && carrierOf(r) !== r.carrierSaved.supplierId && Boolean(carrierOf(r)));
 };
 const passFees = (fees: FeeLine[], kindOf: (id: string) => string | undefined) =>
@@ -972,6 +977,52 @@ function ShipmentEditor({
     return () => clearTimeout(t);
   }, [canQuote, customerId, row.pickupLocationId, row.deliveryLocationId, row.vehicleTypeId, day, quoteNonce]);
 
+  // Giá theo tuyến (SQL 9076): để trống đơn giá thì khi lưu tự lấy giá này; cước 3PL điền sẵn vào khung Phí trả 3PL
+  const tons = tonsOf(row.items);
+  const payee = carrierOptions && !row.billed ? carrierOf(row) : "";
+  const hintKey =
+    row.billed || row.extraPickupIds.some(Boolean) || !customerId || !row.pickupLocationId || !row.deliveryLocationId
+      ? ""
+      : [customerId, payee, row.pickupLocationId, row.deliveryLocationId, row.emptyReturnLocationId, normalizeContainerNo(row.containerNo), row.vehicleId, row.vehicleTypeId, tons].join("|");
+  const [rateHints, setRateHints] = useState<{ key: string; data: RateHints }>({ key: "", data: {} });
+  useEffect(() => {
+    if (!hintKey) return;
+    let alive = true;
+    const t = setTimeout(async () => {
+      const [cId, sId, pId, dId, eId, cont, vId, vtId, w] = hintKey.split("|");
+      const r = await suggestRouteRates({ customerId: cId, supplierId: sId, pickupId: pId, deliveryId: dId, emptyId: eId, containerNo: cont, vehicleId: vId, vehicleTypeId: vtId, tons: Number(w) }).catch(() => null);
+      if (alive) setRateHints({ key: hintKey, data: r?.ok ? (r.data ?? {}) : {} });
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [hintKey]);
+  const hintsReady = Boolean(hintKey) && rateHints.key === hintKey;
+  const hints = hintsReady ? rateHints.data : {};
+  const usable = (h?: RateHint) => (h && (h.pricing_unit === "trip" || tons > 0) ? h : undefined);
+  const customerHint = usable(hints.customer);
+  const carrierHint = usable(hints.carrier);
+  const carrierHintLine = (h: RateHint) =>
+    newCarrierLine({ kind: "freight", description: "Cước 3PL", quantity: formatNumber(h.pricing_unit === "ton" ? tons : 1), unit_price: formatNumber(h.unit_price), fuel_pct: h.fuel_pct ? formatNumber(h.fuel_pct) : "" });
+  const putCarrierHint = (h: RateHint | undefined, sig: string) => {
+    const lines = row.carrierLines ?? [];
+    const line = h ? carrierHintLine(h) : null;
+    const rest = lines.filter((l) => l.kind !== "freight");
+    onChange({ carrierLines: [line ?? newCarrierLine({ description: "Cước 3PL", quantity: "1" }), ...rest], carrierAuto: line ? { sig, key: line.key, price: line.unit_price } : undefined });
+  };
+  useEffect(() => {
+    // Chỉ chuyến mới; chuyến đã lưu thì CSDL tự lấy, hoặc bấm "Lấy giá này"
+    if (row.id || (hintKey && !hintsReady)) return;
+    const freight = (row.carrierLines ?? []).filter((l) => l.kind === "freight");
+    const auto = row.carrierAuto;
+    const untouched = freight.length === 1 && auto !== undefined && freight[0].key === auto.key && freight[0].unit_price === auto.price;
+    // Khung mở ra có sẵn một dòng cước trống: điền vào dòng đó
+    const blank = freight.every((l) => !l.unit_price.trim() && !l.amount.trim());
+    const sig = carrierHint ? [payee, row.pickupLocationId, row.deliveryLocationId, carrierHint.unit_price, carrierHint.pricing_unit === "ton" ? tons : ""].join("|") : "";
+    if (carrierHint ? sig !== auto?.sig && (blank || untouched) : untouched) putCarrierHint(carrierHint, sig);
+  });
+
   const shownQuote = canQuote ? quote : null;
   const candidates = shownQuote?.candidates ?? [];
   const top = candidates[0];
@@ -981,22 +1032,25 @@ function ShipmentEditor({
   const manual = Boolean(shownQuote) && candidates.length === 0;
 
   // Xem trước số tiền (máy chủ tính lại khi lưu)
-  const qty = num(row.quantity) ?? 1;
-  const unitPrice = chosen ? chosen.unit_price : (money(row.unitPrice) || 0);
-  const unit = chosen ? chosen.pricing_unit : row.pricingUnit;
+  // Chuyến đã lưu: CSDL chỉ tự điền khi đổi tuyến / xe, nên bấm "Lấy giá này" để điền
+  const autoRate = !chosen && !row.id && !row.unitPrice.trim() ? customerHint : undefined;
+  const qty = autoRate?.pricing_unit === "ton" ? tons : (num(row.quantity) ?? 1);
+  const unitPrice = chosen ? chosen.unit_price : (autoRate?.unit_price ?? (money(row.unitPrice) || 0));
+  const unit = chosen ? chosen.pricing_unit : (autoRate?.pricing_unit ?? row.pricingUnit);
   const surcharge = money(row.surchargeAmount) ?? (chosen ? chosen.surcharge_amount : 0);
   const freight = Math.round(unitPrice * qty);
   const rule = shownQuote?.fuel_rule;
   const manualRate = num(row.fuelSupportRate);
-  const rate = keep ? (manualRate ?? null) : (manualRate ?? chosen?.fuel_support_rate ?? rule?.rate_percent ?? null);
+  const autoFuel = autoRate && !rule ? autoRate.fuel_pct : null;
+  const rate = keep ? (manualRate ?? autoFuel) : (manualRate ?? chosen?.fuel_support_rate ?? rule?.rate_percent ?? autoFuel);
   const base = keep
     ? rate === null
       ? null
       : (row.fuelBase ?? "freight_revenue")
-    : manualRate !== undefined || chosen?.fuel_support_rate != null
+    : manualRate !== undefined || chosen?.fuel_support_rate != null || autoFuel !== null
       ? "freight_revenue"
       : (rule?.calculation_base ?? null);
-  const rateSource = manualRate !== undefined ? "nhập tay" : chosen?.fuel_support_rate != null ? `bảng giá ${chosen.code}` : rule ? "quy tắc hỗ trợ dầu" : null;
+  const rateSource = manualRate !== undefined ? "nhập tay" : chosen?.fuel_support_rate != null ? `bảng giá ${chosen.code}` : rule ? "quy tắc hỗ trợ dầu" : autoFuel !== null ? "chuyến gần nhất của khách" : null;
   const fuel =
     rate === null || base === null
       ? 0
@@ -1469,13 +1523,34 @@ function ShipmentEditor({
             </p>
           ) : manual ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm text-amber-700">Không có bảng giá phù hợp: nhập đơn giá thủ công, hoặc để trống và nhập sau ở Quản lý chuyến xe.</p>
+              {customerHint || (hints.customer_prices ?? 0) > 1 ? (
+                <span />
+              ) : (
+                <p className="text-sm text-amber-700">Không có bảng giá phù hợp: nhập đơn giá thủ công, hoặc để trống và nhập sau ở Quản lý chuyến xe.</p>
+              )}
               {canCreatePriceList ? (
                 <Button type="button" variant="outline" size="sm" onClick={() => setPriceDialog(true)}>
                   <Plus /> Tạo bảng giá cho tuyến này
                 </Button>
               ) : null}
             </div>
+          ) : null}
+          {!chosen && !row.billed ? (
+            <RateNote
+              hint={customerHint}
+              prices={hints.customer_prices}
+              applied={Boolean(autoRate)}
+              current={money(row.unitPrice)}
+              blankText="để trống ô Đơn giá là tự lấy giá này"
+              onUse={(h) =>
+                onChange({
+                  unitPrice: formatNumber(h.unit_price),
+                  pricingUnit: h.pricing_unit,
+                  quantity: h.pricing_unit === "ton" ? String(tons) : row.pricingUnit === "ton" ? "1" : row.quantity,
+                  ...(row.fuelSupportRate.trim() || h.fuel_pct === null ? {} : { fuelSupportRate: String(h.fuel_pct) }),
+                })
+              }
+            />
           ) : null}
           {priceFields.length ? (
             <CustomFieldsEditor
@@ -1505,7 +1580,7 @@ function ShipmentEditor({
                       id={id("price")}
                       inputMode="numeric"
                       className="h-8 text-right tabular-nums"
-                      placeholder="Chưa có giá"
+                      placeholder={autoRate ? formatNumber(autoRate.unit_price) : "Chưa có giá"}
                       value={row.unitPrice}
                       onChange={(e) => onChange({ unitPrice: e.target.value })}
                       onBlur={(e) => {
@@ -1521,7 +1596,7 @@ function ShipmentEditor({
                   <span className="text-xs text-muted-foreground">
                     {!priceReady
                       ? "Chọn tuyến, ngày nhận để tìm bảng giá"
-                      : `/${PRICING_UNITS[unit] ?? unit}${qty !== 1 ? ` × ${formatNumber(qty)} = ${formatVND(freight)}` : ""}${manualInputs && !row.unitPrice ? " · để trống: chuyến ghi “Chưa có giá”, nhập sau" : ""}`}
+                      : `/${PRICING_UNITS[unit] ?? unit}${qty !== 1 ? ` × ${formatNumber(qty)} = ${formatVND(freight)}` : ""}${manualInputs && autoRate ? " · tự lấy giá theo tuyến, gõ số để đổi" : manualInputs && !row.unitPrice ? " · để trống: chuyến ghi “Chưa có giá”, nhập sau" : ""}`}
                   </span>
                 </FreightRow>
                 <FreightRow label={`${systemLabel(sSys, "fuel_support_rate", "Tỷ lệ hỗ trợ dầu")} (%)`} help={sSys.fuel_support_rate?.help} htmlFor={id("fuel")}>
@@ -1578,7 +1653,18 @@ function ShipmentEditor({
             savedSupplierId={row.carrierSaved?.lines.length ? row.carrierSaved.supplierId : undefined}
             supplierId={carrierOf(row)}
             options={carrierOptions}
-            tripTons={tonsOf(row.items)}
+            tripTons={tons}
+            rateNote={
+              payee ? (
+                <RateNote
+                  hint={carrierHint}
+                  prices={hints.carrier_prices}
+                  applied={false}
+                  current={money((row.carrierLines ?? []).find((l) => l.kind === "freight")?.unit_price ?? "")}
+                  onUse={(h) => putCarrierHint(h, [payee, row.pickupLocationId, row.deliveryLocationId, h.unit_price, h.pricing_unit === "ton" ? tons : ""].join("|"))}
+                />
+              ) : null
+            }
             customerPassThrough={row.fees.flatMap((f) => {
               const t = feeCatalog?.types.find((x) => x.id === f.fee_type_id);
               const amount = parseNumberVN(f.amount, true) || 0;
@@ -1625,6 +1711,49 @@ function SysLabel({ s, k, htmlFor, suffix, children }: { s: SystemFieldSettings;
       </Label>
       {help ? <p className="-mt-1 text-xs text-muted-foreground">{help}</p> : null}
     </>
+  );
+}
+
+/** Dòng nhắc giá theo tuyến (SQL 9076): giá đang tự lấy, hoặc nút lấy giá khi đơn giá đang khác */
+function RateNote({
+  hint,
+  prices = 0,
+  applied,
+  current,
+  blankText,
+  onUse,
+}: {
+  hint?: RateHint;
+  /** Số mức giá khác nhau của tuyến */
+  prices?: number;
+  applied: boolean;
+  current: number | undefined;
+  blankText?: string;
+  onUse: (h: RateHint) => void;
+}) {
+  if (!hint)
+    return prices > 0 ? (
+      <p className="text-sm text-amber-700">
+        Tuyến này đang có {formatNumber(prices)} mức giá. Nhập số KG, loại xe hoặc điểm hạ rỗng để tự lấy đúng giá.{" "}
+        <Link href="/bang-gia/theo-tuyen" target="_blank" className="underline">
+          Xem giá theo tuyến
+        </Link>
+      </p>
+    ) : null;
+  const same = current === hint.unit_price;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <p>
+        Giá theo tuyến: <b>{formatNumber(hint.unit_price)}</b>/{rateUnitLabel(hint.pricing_unit)} chưa dầu
+        {hint.trip_count ? ` (${formatNumber(hint.trip_count)} chuyến đã chạy${hint.last_trip_date ? `, gần nhất ${formatDate(hint.last_trip_date)}` : ""})` : ""}
+        {applied || same ? `, ${applied ? blankText : "đang áp dụng"}` : ""}.
+      </p>
+      {applied || same ? null : (
+        <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => onUse(hint)}>
+          Lấy giá này
+        </Button>
+      )}
+    </div>
   );
 }
 

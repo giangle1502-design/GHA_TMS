@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ReferenceSelect } from "@/components/entities/reference-select";
@@ -22,7 +22,10 @@ export function CarrierCostPanel({
   tripTons,
   customerPassThrough,
   savedSupplierId,
+  rateNote,
 }: {
+  /** Dòng nhắc giá trả 3PL theo tuyến */
+  rateNote?: ReactNode;
   /** Chuyến đã có khoản 3PL: nhà xe đang lưu, giữ nguyên % dầu đã nhập tới khi đổi nhà xe */
   savedSupplierId?: string;
   idPrefix: string;
@@ -108,6 +111,7 @@ export function CarrierCostPanel({
           </span>
         </div>
       ) : null}
+      {rateNote}
       <CarrierLinesEditor
         lines={lines}
         onLines={emit}

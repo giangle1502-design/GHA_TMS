@@ -6,6 +6,7 @@ import type { TruckRateCard } from "@/lib/truck-rate";
 import type { TableViewConfig } from "@/lib/entities/types";
 import { loadTableView } from "@/lib/entities/server";
 import { baseLocationId } from "@/lib/base-location";
+import { TON_BANDS } from "@/lib/pricing/route-rate";
 
 export type ContPriceOption = {
   id: string;
@@ -15,12 +16,16 @@ export type ContPriceOption = {
   delivery_name: string;
   empty_return_location_id: string | null;
   empty_return_name: string | null;
+  vehicle_class: "cont" | "truck";
   container_size: string | null;
+  max_tons: number | null;
+  pricing_unit: "trip" | "ton";
   unit_price: number;
+  /** % dầu riêng của tuyến; null = dùng % dầu của chuyến */
   fuel_support_rate: number | null;
   trip_count: number;
   last_trip_date: string | null;
-  /** 3 = đúng tuyến + hạ rỗng + cỡ cont, 2 = đúng tuyến + hạ rỗng, 1 = đúng tuyến, 0 = khác tuyến */
+  /** 3 = đúng tuyến + hạ rỗng + loại xe, 2 = đúng tuyến + hạ rỗng, 1 = đúng tuyến, 0 = khác tuyến */
   match: number;
 };
 
@@ -65,13 +70,13 @@ export type PriceOptions = {
   zoneView: TableViewConfig | null;
   /** Quyền thêm / sửa / xóa bảng giá (nút cạnh ô chọn bảng giá) */
   perms: { create: boolean; update: boolean; delete: boolean };
-  /** CSDL chưa chạy SQL 9022 */
+  /** CSDL chưa chạy SQL 9022 / 9076 */
   missingTables: boolean;
 };
 
 const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
-/** Bảng giá phù hợp với một chuyến: giá xe cont của khách hàng, bảng giá xe tải, bảng giá theo tuyến */
+/** Bảng giá phù hợp với một chuyến: giá theo tuyến của khách hàng (SQL 9076), bảng giá xe tải, bảng giá cố định */
 export async function getShipmentPriceOptions(shipmentId: string): Promise<ActionResult<PriceOptions>> {
   return runAction(async () => {
     await requirePermission("shipments.update", "dispatch.update");
@@ -139,11 +144,12 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       supabase.from("routes").select("distance_km").eq("pickup_location_id", r.pickup_location_id).eq("delivery_location_id", deliveryBase).maybeSingle(),
       customerId
         ? supabase
-            .from("container_price_lists")
+            .from("route_rates")
             .select(
-              "id, pickup_location_id, delivery_location_id, empty_return_location_id, container_size, unit_price, fuel_support_rate, trip_count, last_trip_date, " +
-                "pickup:locations!container_price_lists_pickup_location_id_fkey(name), delivery:locations!container_price_lists_delivery_location_id_fkey(name), empty:locations!container_price_lists_empty_return_location_id_fkey(name)",
+              "id, pickup_location_id, delivery_location_id, empty_return_location_id, vehicle_class, container_size, max_tons, pricing_unit, unit_price, fuel_support_rate:fuel_pct, trip_count, last_trip_date, " +
+                "pickup:locations!route_rates_pickup_location_id_fkey(name), delivery:locations!route_rates_delivery_location_id_fkey(name), empty:locations!route_rates_empty_return_location_id_fkey(name)",
             )
+            .eq("rate_kind", "customer")
             .eq("customer_id", customerId)
             .eq("status", "active")
             .limit(1000)
@@ -164,7 +170,7 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       }),
       loadTableView(supabase, "truck_zone_rates_pick", me.id),
     ]);
-    const missingTables = Boolean((contRes.error && /container_price_lists/.test(contRes.error.message ?? "")) || (cardRes.error && /truck_rate_cards/.test(cardRes.error.message ?? "")));
+    const missingTables = Boolean((contRes.error && /route_rates/.test(contRes.error.message ?? "")) || (cardRes.error && /truck_rate_cards/.test(cardRes.error.message ?? "")));
     if (contRes.error && !missingTables) throw contRes.error;
     if (cardRes.error && !missingTables) throw cardRes.error;
 
@@ -177,9 +183,16 @@ export async function getShipmentPriceOptions(shipmentId: string): Promise<Actio
       .map(({ pickup, delivery, empty, ...c }) => {
         const route = c.pickup_location_id === r.pickup_location_id && (c.delivery_location_id === r.delivery_location_id || c.delivery_location_id === deliveryBase);
         const emptyOk = (c.empty_return_location_id ?? null) === (r.empty_return_location_id ?? null);
-        const sizeOk = !size || !c.container_size || c.container_size === size;
+        const maxTons = n(c.max_tons);
+        const tons = kg / 1000;
+        const sizeOk =
+          (c.vehicle_class === "cont") === isContainer &&
+          (isContainer
+            ? !size || !c.container_size || c.container_size === size
+            : maxTons === null || (kg > 0 ? TON_BANDS.find((b) => tons <= b.value)?.value === maxTons : maxTons === 0));
         return {
           ...c,
+          max_tons: maxTons,
           unit_price: Number(c.unit_price),
           fuel_support_rate: n(c.fuel_support_rate),
           pickup_name: pickup?.name ?? "",

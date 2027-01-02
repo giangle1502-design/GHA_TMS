@@ -2,9 +2,9 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 const LINKS = [
+  { href: "/bang-gia/theo-tuyen", key: "theo-tuyen", label: "Giá theo tuyến (tự nhập cước)" },
   { href: "/bang-gia/xe-tai", key: "xe-tai", label: "Bảng giá xe tải" },
-  { href: "/bang-gia/xe-cont", key: "xe-cont", label: "Bảng giá xe cont" },
-  { href: "/bang-gia", key: "tuyen", label: "Bảng giá theo tuyến, hỗ trợ dầu" },
+  { href: "/bang-gia", key: "tuyen", label: "Bảng giá cố định, hỗ trợ dầu" },
 ] as const;
 
 /** Thanh chuyển giữa các loại bảng giá */
