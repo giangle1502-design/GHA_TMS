@@ -15,7 +15,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { parseDriverAppSettings } from "@/lib/driver-link/settings";
 import { stockTargetOptions } from "@/lib/inventory/actions";
-import { carrierFormOptions } from "@/lib/finance/carrier-form-options";
+import { carrierFormOptions, savedCarriers } from "@/lib/finance/carrier-form-options";
 import { OrderForm, type EditOrderInit, type EditShipmentInit } from "../../../tao-don/order-form";
 
 export const metadata: Metadata = { title: "Sửa đơn hàng" };
@@ -149,6 +149,7 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
   if (!o) notFound();
   const ships = (shipData ?? []) as unknown as ShipRow[];
   const ids = ships.map((s) => s.id);
+  const carrierPromise = savedCarriers(sb, me.permissions, ids);
   const [feeRes, itemRes, feeDocRes] = ids.length
     ? await Promise.all([
         sb
@@ -240,6 +241,9 @@ async function PageInner({ params, searchParams }: { params: Promise<{ id: strin
                 unit_price: f.unit_price == null ? "" : formatNumber(Number(f.unit_price)),
       })),
   }));
+
+  const carriers = await carrierPromise;
+  for (const s of shipments) s.carrier = carriers?.get(s.id);
 
   const edit: EditOrderInit = {
     id: o.id,

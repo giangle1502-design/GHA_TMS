@@ -74,9 +74,9 @@ export function VehicleSourcePicker({
       if (!alive || !r.ok || !r.data) return;
       setCarrier(r.data);
       // Nhà thầu ghi ở chuyến (không phải gợi ý từ kế hoạch) là nhà thầu đúng của chuyến
-      const exact = multiCarrier && !r.data.planCode;
+      const exact = !r.data.planCode;
       if (exact) fromShipment.current = true;
-      setSupplier((cur) => (cur.id && !exact ? cur : { id: r.data!.supplierId, label: r.data!.supplierName }));
+      setSupplier((cur) => (cur.id && (!exact || pickedSupplier.current) ? cur : { id: r.data!.supplierId, label: r.data!.supplierName }));
       if (!checked.current) {
         setSource("3pl");
         notify.current?.("3pl");
