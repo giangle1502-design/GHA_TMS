@@ -18,7 +18,8 @@ import { CustomFieldsEditor } from "@/components/entities/custom-fields-editor";
 import { AddFieldButton } from "@/components/entities/add-field-button";
 import type { CustomFieldRow, FieldDef, SystemFieldSettings } from "@/lib/entities/types";
 import { FORM_SYSTEM_FIELDS, PRICE_SYSTEM_KEYS } from "@/lib/entities/definitions";
-import { ItemsEditor, itemsPayload, newItem, type ItemLine } from "./items-editor";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ItemsEditor, itemsPayload, newItem, weightGaps, type ItemLine } from "./items-editor";
 import { FeesEditor, countFeeFiles, feeTotals, feesPayload, newFee, uploadFeeFiles, useFeeCatalog, type FeeFiles, type FeeLine } from "./fees-editor";
 import { formatNumber, formatVND, todayVN } from "@/lib/format";
 import { parseNumberVN, systemLabel, systemSettingsOf } from "@/lib/entities/record";
@@ -500,7 +501,16 @@ export function OrderForm({
     fees: feesPayload(s.fees),
   });
 
-  function submitEdit(e: EditOrderInit) {
+  /** Chuyến chưa có trọng tải: hỏi lại một lần trước khi lưu, không chặn hẳn (có khi chưa biết số KG) */
+  const [noWeight, setNoWeight] = useState<{ no: number; key: number; reason: string }[] | null>(null);
+  const weightOk = async () => {
+    const gaps = await weightGaps(rows.map((r) => r.items)).catch(() => rows.map(() => null));
+    const list = rows.flatMap((r, i) => (gaps[i] && r.cancel === undefined && r.status !== "closed" ? [{ no: i + 1, key: r.key, reason: gaps[i] }] : []));
+    if (list.length) setNoWeight(list);
+    return !list.length;
+  };
+
+  function submitEdit(e: EditOrderInit, skipWeight: boolean) {
     if (!customer.id) return void toast.error("Vui lòng chọn khách hàng.");
     const busy = rows.findIndex((r) => r.cancel === undefined && needsDayCheck(r) && r.vehicleDay?.blocked);
     if (busy >= 0) return void toast.error(`Chuyến ${busy + 1}: xe đã có chuyến cùng ngày, tích "Vẫn giao cho xe này" và nhập thứ tự chuyến của xe.`);
@@ -509,6 +519,7 @@ export function OrderForm({
     const costErr = carrierError(rows);
     if (costErr) return void toast.error(costErr, { duration: 8000 });
     start(async () => {
+      if (!skipWeight && !(await weightOk())) return;
       const r = await updateOrderFull({
         orderId: e.id,
         customerId: customer.id,
@@ -551,14 +562,15 @@ export function OrderForm({
     });
   }
 
-  function submit() {
-    if (edit) return submitEdit(edit);
+  function submit(skipWeight = false) {
+    if (edit) return submitEdit(edit, skipWeight);
     if (!order && !customer.id) return void toast.error("Vui lòng chọn khách hàng.");
     const busy = rows.findIndex((r) => r.vehicleDay?.blocked);
     if (busy >= 0) return void toast.error(`Chuyến ${busy + 1}: xe đã có chuyến cùng ngày, tích "Vẫn giao cho xe này" và nhập thứ tự chuyến của xe.`);
     const costErr = carrierError(rows);
     if (costErr) return void toast.error(costErr, { duration: 8000 });
     start(async () => {
+      if (!skipWeight && !(await weightOk())) return;
       const r = await createOrder({
         orderId: order?.id,
         customerId: order ? undefined : customer.id,
@@ -591,6 +603,19 @@ export function OrderForm({
       if (r.data.itemsError) toast.warning(r.data.itemsError, { duration: 15000 });
       router.push(`/dieu-phoi/don-hang/${r.data.order_id}`);
     });
+  }
+
+  /** Đóng khung hỏi, đưa con trỏ tới ô Số lượng của chuyến đầu tiên còn thiếu */
+  function goToWeight() {
+    const key = noWeight?.[0]?.key;
+    setNoWeight(null);
+    if (key === undefined) return;
+    if (!rows.find((r) => r.key === key)?.items.length) update(key, { items: [newItem({ unit: "KG" })] });
+    setTimeout(() => {
+      const el = document.getElementById(`s${key}-it-quantity`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus({ preventScroll: true });
+    }, 250);
   }
 
   /** Điền form từ ảnh biên bản giao hàng: khách, ngày, ghi chú, chuyến đầu tiên (điểm giao, hàng hóa) */
@@ -626,6 +651,33 @@ export function OrderForm({
 
   return (
     <div className="space-y-4">
+      <Dialog open={noWeight !== null} onOpenChange={(o) => !o && setNoWeight(null)}>
+        <DialogContent className="max-w-md" onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle>Chuyến chưa có trọng tải</DialogTitle>
+            <DialogDescription>Lưu như vậy thì cột Tấn của chuyến sẽ trống ở các bảng và báo cáo.</DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {(noWeight ?? []).map((x) => (
+              <li key={x.key}>
+                <b>Chuyến {x.no}</b>: {x.reason}
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setNoWeight(null);
+                submit(true);
+              }}
+            >
+              Chưa biết số KG, vẫn lưu
+            </Button>
+            <Button onClick={goToWeight}>Nhập số KG</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {order || edit ? null : (
         <NoteImageFill
           onFill={fillFromNote}
@@ -772,7 +824,7 @@ export function OrderForm({
               </Link>
             </Button>
           ) : null}
-          <Button onClick={submit} disabled={pending}>
+          <Button onClick={() => submit()} disabled={pending}>
             {pending ? <Loader2 className="animate-spin" /> : <Save />}{" "}
             {edit ? `Lưu thay đổi đơn ${edit.code}` : order ? `Lưu ${rows.length} chuyến vào đơn ${order.code}` : `Lưu đơn hàng (${rows.length} chuyến)`}
           </Button>
